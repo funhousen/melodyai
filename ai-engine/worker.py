@@ -1,20 +1,70 @@
 """Melody AI GPU worker. Runs in Google Colab or Kaggle and polls the API for jobs.
-Needs env: MELODY_API (e.g. https://melodyai.onrender.com) and WORKER_TOKEN."""
-import io, os, time, traceback
+Env: MELODY_API (your Render URL), WORKER_TOKEN. Optional: MELODY_ENGINE=acestep|musicgen, ACESTEP_ROOT."""
+import io, os, sys, tempfile, time, traceback
 import requests
 
 API = os.environ["MELODY_API"].rstrip("/")
 HEAD = {"X-Worker-Token": os.environ["WORKER_TOKEN"]}
+ENGINE = os.environ.get("MELODY_ENGINE", "acestep")
+ACE_ROOT = os.environ.get("ACESTEP_ROOT", "/content/ACE-Step-1.5")
+LANG = {"English": "en", "Swahili": "sw", "English and Swahili": "unknown"}  # sw quality is untested
+MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
 
 
 def call(path, **kw):
-    r = requests.post(API + path, headers=HEAD, timeout=180, **kw)
+    r = requests.post(API + path, headers=HEAD, timeout=300, **kw)
     r.raise_for_status()
     return r.json()
 
 
+class AceStepEngine:
+    """Songs with sung vocals, up to 10 minutes. ACE-Step 1.5 (MIT licence), turbo model + 0.6B planner LM."""
+    name = "ace-step-1.5-turbo"
+
+    def __init__(self):
+        from huggingface_hub import snapshot_download
+        sys.path.insert(0, ACE_ROOT)
+        ckpt = os.path.join(ACE_ROOT, "checkpoints")
+        if not os.path.isdir(os.path.join(ckpt, "acestep-v15-turbo")):
+            snapshot_download("ACE-Step/Ace-Step1.5", local_dir=ckpt)
+        from acestep.handler import AceStepHandler
+        from acestep.llm_inference import LLMHandler
+        self.dit, self.llm = AceStepHandler(), LLMHandler()
+        self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
+        self.llm.initialize(checkpoint_dir=ckpt, lm_model_path="acestep-5Hz-lm-0.6B", backend="pt", device="cuda")
+
+    def generate(self, song, params):
+        from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
+        instrumental = song.get("vocal_type") == "Instrumental"
+        lang = LANG.get(song.get("language"), "unknown")
+        parts = [song.get("genre"), song.get("mood"),
+                 None if instrumental else f"{(song.get('vocal_type') or '').lower()} vocals",
+                 (song.get("prompt") or "").strip()]
+        caption = ", ".join(p for p in parts if p)[:500]
+        lyrics = "[Instrumental]" if instrumental else (song.get("lyrics") or "").strip()
+        if not instrumental and not lyrics:  # no lyrics supplied: let the planner LM write them
+            s = create_sample(self.llm, query=song.get("prompt") or caption, instrumental=False,
+                              vocal_language=None if lang == "unknown" else lang)
+            if not s.success or not s.lyrics:
+                raise RuntimeError("Could not write lyrics: " + str(s.error))
+            lyrics = s.lyrics
+        gp = GenerationParams(task_type="text2music", caption=caption, lyrics=lyrics[:4000],
+                              instrumental=instrumental, vocal_language=lang, bpm=params.get("bpm"),
+                              duration=float(params.get("duration") or 180),
+                              inference_steps=8, shift=3.0, thinking=True)  # turbo settings from the docs
+        out, err = tempfile.mkdtemp(), None
+        for fmt in ("mp3", "flac"):  # mp3 keeps files small; flac is the fallback if mp3 encoding fails
+            res = generate_music(self.dit, self.llm, gp, GenerationConfig(batch_size=1, audio_format=fmt), save_dir=out)
+            if res.success and res.audios:
+                path = res.audios[0]["path"]
+                with open(path, "rb") as f:
+                    return f.read(), os.path.splitext(path)[1].lower()
+            err = res.error
+        raise RuntimeError("ACE-Step failed: " + str(err))
+
+
 class MusicGenEngine:
-    """Instrumental only. Real model: facebook/musicgen-small (weights are CC-BY-NC, non-commercial)."""
+    """Fallback: ~20 second instrumentals only (weights are CC-BY-NC)."""
     name = "musicgen-small"
 
     def __init__(self):
@@ -26,26 +76,19 @@ class MusicGenEngine:
 
     def generate(self, song, params):
         from scipy.io import wavfile
+        if song.get("vocal_type") != "Instrumental":
+            raise RuntimeError("MusicGen cannot sing. Choose Instrumental or run the ACE-Step engine.")
         text = f"{song['genre']}, {song['mood']} mood, instrumental. {song.get('prompt') or ''}"
-        if params.get("bpm"):
-            text += f" {params['bpm']} BPM"
         inputs = self.proc(text=[text], padding=True, return_tensors="pt").to(self.dev)
-        audio = self.model.generate(**inputs, max_new_tokens=1000)  # roughly 20 seconds
+        audio = self.model.generate(**inputs, max_new_tokens=1000)
         buf = io.BytesIO()
         wavfile.write(buf, self.model.config.audio_encoder.sampling_rate, audio[0, 0].cpu().numpy())
-        return buf.getvalue()
-
-
-# Sung vocals need a lyrics-to-song model (YuE or ACE-Step). Add an engine class here once verified
-# on your GPU; check its licence, VRAM needs and Swahili support first. Until then these jobs fail honestly.
-def pick_engine(song, cache={}):
-    if song.get("vocal_type") == "Instrumental":
-        cache.setdefault("musicgen", MusicGenEngine())
-        return cache["musicgen"]
-    raise RuntimeError("No vocal model is connected yet. Choose Instrumental to generate music now.")
+        return buf.getvalue(), ".wav"
 
 
 def main():
+    print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
+    engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     print("Worker started. Polling", API)
     while True:
         try:
@@ -56,11 +99,11 @@ def main():
             job, song = got["job"], got["song"]
             print("Job", job["id"], song["title"])
             try:
-                engine = pick_engine(song)
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
-                wav = engine.generate(song, job.get("params") or {})
+                data, ext = engine.generate(song, job.get("params") or {})
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
-                     files={"file": ("song.wav", wav, "audio/wav")})
+                     files={"file": ("song" + ext, data, MIME[ext])})
+                print("Done", job["id"])
             except Exception as e:
                 traceback.print_exc()
                 call("/worker/fail", json={"job_id": job["id"], "error": str(e)[:480]})
