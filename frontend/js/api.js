@@ -65,7 +65,7 @@ window.melody = {generate: async (f) => {
   if (!session) { say("Sign in first, then generate your song."); location.hash = "#account"; return; }
   const body = {title: f.get("title") || "Untitled", prompt: f.get("prompt"), lyrics: f.get("lyrics"),
     genre: f.get("genre"), language: f.get("language"), vocal_type: f.get("vocal"), mood: f.get("mood"),
-    bpm: f.get("bpm") ? +f.get("bpm") : null, instrumental: !!f.get("instrumental")};
+    bpm: f.get("bpm") ? +f.get("bpm") : null, duration: +f.get("duration") || 180, instrumental: !!f.get("instrumental")};
   try { const r = await api("/api/generate", {method: "POST", body: JSON.stringify(body)}); say("Queued. Waiting for the GPU worker..."); poll(r.job_id); }
   catch (e) { say(e.message); }
 }};
