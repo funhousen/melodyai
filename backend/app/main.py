@@ -14,6 +14,7 @@ ANON = os.environ.get("SUPABASE_ANON_KEY", "")
 WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
 STALE_SECONDS = 900          # a running job with no progress for 15 min is requeued
 MAX_AUDIO = 60 * 1024 * 1024
+CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Melody AI")
@@ -67,6 +68,7 @@ class GenReq(BaseModel):
     mood: str = Field("Uplifting", max_length=40)
     bpm: int | None = Field(None, ge=60, le=180)
     instrumental: bool = False
+    duration: int = Field(180, ge=30, le=300)
 
 
 @app.get("/health")
@@ -89,7 +91,7 @@ async def generate(req: GenReq, uid: str = Depends(user)):
         "vocal_type": "Instrumental" if req.instrumental else req.vocal_type})
     job = await rest("POST", "generation_jobs", one=True, json={
         "user_id": uid, "song_id": song["id"], "job_type": "song", "status": "queued",
-        "progress": 0, "params": {"bpm": req.bpm}})
+        "progress": 0, "params": {"bpm": req.bpm, "duration": req.duration}})
     return {"job_id": job["id"], "song_id": song["id"]}
 
 
@@ -188,9 +190,12 @@ async def complete(job_id: str = Form(...), model_name: str = Form(""), file: Up
     if not data or len(data) > MAX_AUDIO:
         raise HTTPException(413, "Audio file is empty or too large.")
     song = await rest("GET", "songs", one=True, params={"id": f"eq.{job['song_id']}"})
-    path = f"{song['user_id']}/{song['id']}.wav"
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in CTYPES:
+        raise HTTPException(415, "Unsupported audio type.")
+    path = f"{song['user_id']}/{song['id']}{ext}"
     r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
-                        headers=hdr({"Content-Type": "audio/wav", "x-upsert": "true"}))
+                        headers=hdr({"Content-Type": CTYPES[ext], "x-upsert": "true"}))
     if r.status_code >= 300:
         raise HTTPException(502, f"Storage error: {r.text[:200]}")
     await rest("PATCH", "songs", params={"id": f"eq.{song['id']}"}, json={"status": "done", "audio_path": path})
