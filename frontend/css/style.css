@@ -1,0 +1,61 @@
+:root{--bg:#0d0a17;--panel:#161127;--line:#2a2145;--text:#efeaff;--mute:#9d92bf;--v:#8b5cf6;--v2:#c4b5fd;--ok:#4ade80;--warn:#fbbf24;--r:14px}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 Figtree,system-ui,sans-serif}
+body{display:flex;min-height:100vh}
+h1,h2,.brand{font-family:'Bricolage Grotesque',system-ui,sans-serif;letter-spacing:-.02em}
+h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1.05;margin:0 0 .6em;font-weight:800}
+h2{margin:1.8em 0 .5em;font-size:1.3rem}
+.side{width:240px;flex:none;padding:22px 16px;border-right:1px solid var(--line);position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:20px}
+.brand{font-weight:800;font-size:1.3rem;display:flex;gap:10px;align-items:center;padding:0 8px}
+.logo{width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--v),var(--v2),var(--v));box-shadow:inset 0 0 0 6px var(--bg)}
+nav{display:flex;flex-direction:column;gap:2px}
+nav a{color:var(--mute);text-decoration:none;padding:9px 12px;border-radius:10px}
+nav a:hover{color:var(--text)}
+nav a.on{background:var(--panel);color:var(--text);box-shadow:inset 3px 0 var(--v)}
+.conn{margin-top:auto;font-size:.85rem;color:var(--mute);display:flex;gap:8px;align-items:center;padding:0 8px}
+.conn i{width:9px;height:9px;border-radius:50%;background:var(--warn)}
+main{flex:1;min-width:0;padding:40px clamp(18px,4vw,56px);max-width:980px}
+[hidden]{display:none!important}
+.lead{color:var(--mute);max-width:60ch;font-size:1.1rem}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.btn{background:var(--v);color:#fff;border:0;padding:11px 20px;border-radius:999px;font:600 1rem Figtree,sans-serif;cursor:pointer;text-decoration:none;display:inline-block}
+.btn:hover{filter:brightness(1.1)}
+.btn.ghost{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+.btn.round{min-width:76px}
+:focus-visible{outline:2px solid var(--v2);outline-offset:2px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:22px;margin:18px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.full{grid-column:1/-1}
+label{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.95rem}
+label small{font-weight:400;color:var(--mute)}
+input,select,textarea{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;width:100%}
+textarea{resize:vertical}
+label.check{flex-direction:row;align-items:center;font-weight:500}
+label.check input{width:auto}
+.note{color:var(--mute);font-size:.88rem}
+.status{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.status li{padding:10px 14px 10px 38px;background:var(--panel);border:1px solid var(--line);border-radius:10px;position:relative}
+.status li::before{content:"";position:absolute;left:15px;top:17px;width:10px;height:10px;border-radius:50%;background:var(--warn)}
+.status li[data-s=on]::before{background:var(--ok)}
+.banner{background:var(--panel);border:1px solid var(--warn);border-radius:10px;padding:12px 16px;margin-bottom:20px}
+.empty{color:var(--mute)}
+.player{display:flex;gap:18px;align-items:center}
+.art{width:92px;height:92px;flex:none;border-radius:12px;background:linear-gradient(135deg,var(--v),#2a1b5c);display:grid;place-items:center;font-size:2rem;color:#fff}
+.pmain{flex:1;min-width:0}
+.ptitle{display:flex;flex-direction:column;margin-bottom:6px}
+.ptitle span{color:var(--mute);font-size:.85rem}
+canvas{width:100%;height:56px;display:block}
+.ctrl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.ctrl #seek{flex:1;min-width:120px;padding:0}
+.ctrl #vol{width:90px;padding:0}
+input[type=range]{accent-color:var(--v);border:0;background:none}
+.menu{display:none}
+@media (max-width:760px){
+ body{display:block}
+ .side{position:fixed;inset:0 auto 0 0;z-index:5;transform:translateX(-100%);background:var(--bg);transition:transform .2s}
+ .side.open{transform:none}
+ .menu{display:inline-block;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:999px;padding:8px 16px;margin-bottom:18px;font:inherit}
+ .grid{grid-template-columns:1fr}
+ .player{flex-direction:column;align-items:stretch}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}

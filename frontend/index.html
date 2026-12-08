@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Melody AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<aside class="side" id="side">
+  <div class="brand"><span class="logo"></span>Melody AI</div>
+  <nav id="nav">
+    <a href="#home">Home</a>
+    <a href="#create">Create Song</a>
+    <a href="#cover">AI Cover Studio</a>
+    <a href="#voice">Voice Studio</a>
+    <a href="#lyrics">Lyrics Studio</a>
+    <a href="#art">Album Art</a>
+    <a href="#library">My Music Library</a>
+    <a href="#account">Account Settings</a>
+  </nav>
+  <div class="conn" id="conn"><i></i><span>Backend not connected</span></div>
+</aside>
+
+<main>
+<button class="menu" id="menu" aria-label="Open menu">Menu</button>
+<div class="banner" id="banner" role="status" hidden></div>
+
+<section class="view" id="home">
+  <h1>Write the idea.<br>Hear the song.</h1>
+  <p class="lead">Describe a track in English or Swahili, add your own lyrics, and Melody AI turns it into a finished song with vocals. Covers use only voices you have the right to use.</p>
+  <div class="row"><a class="btn" href="#create">Create a song</a><a class="btn ghost" href="#cover">Open Cover Studio</a></div>
+  <h2>What works today</h2>
+  <ul class="status">
+    <li data-s="on">Interface, audio player, accounts and library (needs your Supabase keys)</li>
+    <li data-s="off">Song generation: instrumentals when a GPU worker is running. Sung vocals: no vocal model connected</li>
+    <li data-s="off">Covers, voices, lyrics, artwork: not connected, and they say so</li>
+    
+  </ul>
+</section>
+
+<section class="view" id="create" hidden>
+  <h1>Create Song</h1>
+  <form class="card grid" id="songForm" novalidate>
+    <label class="full">Song description
+      <textarea name="prompt" rows="3" maxlength="500" placeholder="A warm Bongo Flava love song with soft guitar and a catchy hook"></textarea></label>
+    <label>Song title<input name="title" maxlength="80" placeholder="Untitled"></label>
+    <label>Genre<select name="genre"><option>Afrobeat</option><option>Gospel</option><option>Bongo Flava</option><option>Amapiano</option><option>Hip-hop</option><option>R&amp;B</option><option>Reggae</option><option>Pop</option><option>Dancehall</option><option>Electronic</option></select></label>
+    <label>Language<select name="language"><option>English</option><option>Swahili</option><option>English and Swahili</option><option>Other (depends on the model)</option></select></label>
+    <label>Vocals<select name="vocal"><option>Male</option><option>Female</option><option>Duet</option><option>Instrumental</option></select></label>
+    <label>Mood<select name="mood"><option>Uplifting</option><option>Romantic</option><option>Chill</option><option>Energetic</option><option>Sad</option><option>Reflective</option></select></label>
+    <label>Tempo (BPM)<input name="bpm" type="number" min="60" max="180" placeholder="Auto"></label>
+    <label class="full">Lyrics <small>Leave empty to have AI write them (needs the Lyrics Studio model)</small>
+      <textarea name="lyrics" rows="7" placeholder="[verse]&#10;...&#10;[chorus]&#10;..."></textarea></label>
+    <label class="check full"><input type="checkbox" name="instrumental"> Instrumental only</label>
+    <div class="full row"><button class="btn" type="submit">Generate song</button><span class="note">Needs the backend and an AI worker.</span></div>
+  </form>
+</section>
+
+<section class="view" id="cover" hidden>
+  <h1>AI Cover Studio</h1>
+  <p class="lead">Separate vocals, convert them with a voice you are allowed to use, and remix over the original instrumental.</p>
+  <form class="card grid" id="coverForm">
+    <label class="full">Song file<input type="file" id="coverFile" accept="audio/*"></label>
+    <label>Voice<select disabled><option>No voices available yet</option></select></label>
+    <div class="full"><button class="btn ghost" type="button" id="recBtn">Record voice</button> <span class="note" id="recMsg">Records in your browser. Nothing is uploaded until the backend exists.</span></div>
+    <label class="check full"><input type="checkbox" id="rights"> I own this audio or have permission to use it, and I have permission to use the chosen voice.</label>
+    <div class="full row"><button class="btn" type="submit">Create cover</button><span class="note">Pipeline: separate, convert, mix. Not connected (Phase 5).</span></div>
+  </form>
+</section>
+
+<section class="view" id="voice" hidden>
+  <h1>Voice Studio</h1>
+  <p class="lead">Add your own voice or a voice that has given you written permission. Impersonating other people is not allowed.</p>
+  <div class="card"><p>Voice models: <b>none yet</b>. Training and storage arrive with Phase 5.</p>
+  <label class="check"><input type="checkbox" disabled> I confirm this is my voice or I have explicit permission.</label></div>
+</section>
+
+<section class="view" id="lyrics" hidden>
+  <h1>Lyrics Studio</h1>
+  <form class="card grid" id="lyricsForm">
+    <label class="full">What is the song about?<textarea rows="2" placeholder="Gratitude after a long season"></textarea></label>
+    <label>Language<select><option>English</option><option>Swahili</option><option>English and Swahili</option></select></label>
+    <div class="full row"><button class="btn" type="submit">Write lyrics</button><span class="note">Needs an open-source language model (Phase 6).</span></div>
+    <label class="full">Your lyrics<textarea rows="10" placeholder="Paste or write lyrics here. Saving needs an account."></textarea></label>
+  </form>
+</section>
+
+<section class="view" id="art" hidden>
+  <h1>Album Art Generator</h1>
+  <form class="card grid" id="artForm">
+    <label>Song title<input placeholder="Title"></label>
+    <label>Artist name<input placeholder="Artist"></label>
+    <label class="full">Describe the artwork<textarea rows="2" placeholder="Sunset over Lake Victoria, painted style"></textarea></label>
+    <div class="full row"><button class="btn" type="submit">Generate artwork</button><span class="note">Needs an image model (Phase 6).</span></div>
+  </form>
+</section>
+
+<section class="view" id="library" hidden>
+  <h1>My Music Library</h1>
+  <div id="songList"><div class="card empty"><p>No saved songs yet. Sign in and create a song.</p></div></div>
+  <div class="card player">
+    <div class="art">♪</div>
+    <div class="pmain">
+      <div class="ptitle"><b id="pTitle">Nothing loaded</b><span id="pMeta">Open a local file to test the player</span></div>
+      <canvas id="wave"></canvas>
+      <div class="ctrl">
+        <button class="btn round" id="play">Play</button>
+        <span id="cur">0:00</span>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+        <span id="dur">0:00</span>
+        <input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume">
+        <a class="btn ghost" id="dl" hidden download>Download</a>
+      </div>
+    </div>
+    <audio id="audio" preload="metadata"></audio>
+  </div>
+  <label class="btn ghost">Open local audio file<input type="file" id="localFile" accept="audio/*" hidden></label>
+</section>
+
+<section class="view" id="account" hidden>
+  <h1>Account Settings</h1>
+  <div class="card">
+    <form id="authForm" class="grid">
+      <label class="full">Email<input type="email" id="email" autocomplete="email"></label>
+      <label class="full">Password (8+ characters)<input type="password" id="pass" autocomplete="current-password"></label>
+      <div class="full row"><button class="btn" type="submit">Log in</button><button class="btn ghost" type="button" id="signUp">Sign up</button><button class="btn ghost" type="button" id="reset">Reset password</button></div>
+    </form>
+    <div id="who" hidden><p>Signed in as <b id="whoMail"></b></p><button class="btn ghost" id="signOut">Log out</button></div>
+  </div>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="js/app.js"></script>
+<script src="js/api.js"></script>
+</body>
+</html>
