@@ -20,6 +20,7 @@
 ## Limits
 - Render free sleeps when idle: first load takes about a minute.
 - Colab/Kaggle sessions end and GPU quota is limited. Jobs stuck "running" for 15 minutes are requeued.
-- Only instrumentals (MusicGen) work today. MusicGen weights are non-commercial.
-- Sung vocals, covers, lyrics and artwork are not connected and say so in the app.
+- Songs with sung vocals (1 to 5 minutes) use ACE-Step 1.5 (MIT licence) and need a GPU runtime. Untested here: first run may need fixes. Swahili singing quality is unverified.
+- Set MELODY_ENGINE=musicgen for the old 20-second instrumental fallback.
+- Covers, voice studio, lyrics page and artwork are not connected and say so in the app.
 - Never put the service_role key or WORKER_TOKEN in frontend code.
