@@ -61,10 +61,13 @@ class AceStepEngine:
         if not instrumental and not lyrics and not self.lm_ok:
             raise RuntimeError("The lyrics model is not available on this worker. Paste your own lyrics and try again.")
         if not instrumental and not lyrics:  # no lyrics supplied: let the planner LM write them
-            s = create_sample(self.llm, query=song.get("prompt") or caption, instrumental=False,
-                              vocal_language=None if lang == "unknown" else lang)
+            try:
+                s = create_sample(self.llm, query=song.get("prompt") or caption, instrumental=False,
+                                  vocal_language=None if lang == "unknown" else lang)
+            except Exception as e:
+                raise RuntimeError("Lyrics writer crashed (" + str(e)[:150] + "). Paste your own lyrics instead.")
             if not s.success or not s.lyrics:
-                raise RuntimeError("Could not write lyrics: " + str(s.error))
+                raise RuntimeError("Lyrics writer failed (" + str(s.error) + "). Paste your own lyrics instead.")
             lyrics = s.lyrics
         gp = GenerationParams(task_type="text2music", caption=caption, lyrics=lyrics[:4000],
                               instrumental=instrumental, vocal_language=lang, bpm=params.get("bpm"),
@@ -105,6 +108,7 @@ class MusicGenEngine:
 
 
 def main():
+    print("WORKER VERSION 4 (lyrics fallback)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     print("Worker started. Polling", API)
