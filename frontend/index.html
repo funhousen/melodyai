@@ -57,6 +57,7 @@
     <label class="full">Lyrics <small>Leave empty to have AI write them (needs the Lyrics Studio model)</small>
       <textarea name="lyrics" rows="7" placeholder="[verse]&#10;...&#10;[chorus]&#10;..."></textarea></label>
     <label class="check full"><input type="checkbox" name="instrumental"> Instrumental only</label>
+    <label class="check full" id="freeTermsBox" hidden><input type="checkbox" id="freeTerms"> I understand songs made on the free plan belong to Melody AI, and are up to 58 seconds long.</label>
     <div class="full row"><button class="btn" type="submit">Generate song</button><span class="note">Needs the backend and an AI worker.</span></div>
   </form>
 </section>
@@ -142,6 +143,18 @@
       <div class="full row"><button class="btn" type="submit">Log in</button><button class="btn ghost" type="button" id="signUp">Sign up</button><button class="btn ghost" type="button" id="reset">Reset password</button></div>
     </form>
     <div id="who" hidden><p>Signed in as <b id="whoMail"></b></p><button class="btn ghost" id="signOut">Log out</button></div>
+  </div>
+<div class="card" id="planBox" hidden>
+    <p id="planLine"></p>
+    <div class="row">
+      <label class="check"><input type="radio" name="region" value="KE"> Kenya: pay in KES with M-Pesa or card</label>
+      <label class="check"><input type="radio" name="region" value="INTL"> Outside Kenya: prices in USD, card</label>
+    </div>
+    <div class="grid">
+      <div class="card"><b>Weekly</b><p id="pWeekly"></p><button class="btn" data-plan="weekly">Pay for 1 week</button></div>
+      <div class="card"><b>Monthly</b><p id="pMonthly"></p><button class="btn" data-plan="monthly">Pay for 30 days</button></div>
+    </div>
+    <p class="note">Each payment adds 7 or 30 days to your plan. Paid plans include covers, songs up to 5 minutes, and songs you own. Free-plan songs belong to Melody AI.</p>
   </div>
 </section>
 </main>

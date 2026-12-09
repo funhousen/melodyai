@@ -1,10 +1,10 @@
 """Melody AI API. Serves the frontend and the REST API from one Render service."""
-import hmac, os, uuid
+import hashlib, hmac, json, os, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,20 @@ SRC_TYPES = {**CTYPES, ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
 MAX_SOURCE = 25 * 1024 * 1024
 VOICE_TYPES = {".webm": "audio/webm", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".mp3": "audio/mpeg"}
 MAX_VOICE = 10 * 1024 * 1024
+
+# ---- Plans and pricing: change the numbers here ----
+PAYSTACK_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
+SITE_URL = os.environ.get("SITE_URL", "https://melodyai-mxql.onrender.com").rstrip("/")
+RATE = float(os.environ.get("RATE_KES_PER_USD", "130"))  # fixed conversion used for every price
+GEO_URL = os.environ.get("GEO_URL", "https://ipapi.co/{ip}/country/")
+PRICES_USD = {"weekly": 2, "monthly": 7}
+PERIOD_DAYS = {"weekly": 7, "monthly": 30}
+LIMITS = {  # songs counted over a rolling window; covers count as songs
+    "free": {"songs": 2, "window_days": 7, "max_seconds": 58, "covers": False},
+    "weekly": {"songs": 15, "window_days": 7, "max_seconds": 300, "covers": True},
+    "monthly": {"songs": 80, "window_days": 30, "max_seconds": 300, "covers": True},
+}
+kes = lambda plan: int(round(PRICES_USD[plan] * RATE))
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Melody AI")
@@ -50,6 +64,37 @@ async def user(authorization: str = Header(None)):
     return r.json()["id"]
 
 
+async def user_full(authorization: str = Header(None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Sign in first.")
+    r = await http.get(f"{SB}/auth/v1/user", headers={"apikey": ANON or KEY, "Authorization": authorization})
+    if r.status_code != 200:
+        raise HTTPException(401, "Session expired. Sign in again.")
+    return r.json()
+
+
+async def current_plan(uid):
+    row = await rest("GET", "subscriptions", one=True, params={"user_id": f"eq.{uid}"})
+    if row and datetime.fromisoformat(row["expires_at"]) > datetime.now(timezone.utc):
+        return row["plan"], row["expires_at"]
+    return "free", None
+
+
+async def used(uid, lim):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=lim["window_days"])).isoformat()
+    return await rest("GET", "songs", params={"user_id": f"eq.{uid}", "created_at": f"gte.{cutoff}",
+                                              "status": "neq.failed", "select": "id,created_at", "order": "created_at.asc"})
+
+
+async def check_quota(uid):
+    plan, _ = await current_plan(uid)
+    lim = LIMITS[plan]
+    if len(await used(uid, lim)) >= lim["songs"]:
+        hint = " Upgrade for more." if plan == "free" else ""
+        raise HTTPException(429, f"Limit reached: {lim['songs']} songs per {lim['window_days']} days on the {plan} plan.{hint}")
+    return plan, lim
+
+
 async def worker(x_worker_token: str = Header("")):
     if not WORKER_TOKEN or not hmac.compare_digest(x_worker_token, WORKER_TOKEN):
         raise HTTPException(403, "Invalid worker token.")
@@ -73,6 +118,7 @@ class GenReq(BaseModel):
     bpm: int | None = Field(None, ge=60, le=180)
     instrumental: bool = False
     duration: int = Field(180, ge=30, le=300)
+    accept_terms: bool = False
 
 
 @app.get("/health")
@@ -89,13 +135,17 @@ async def config():
 async def generate(req: GenReq, uid: str = Depends(user)):
     if not (req.prompt.strip() or req.lyrics.strip()):
         raise HTTPException(422, "Add a song description or lyrics.")
+    plan, lim = await check_quota(uid)
+    if plan == "free" and not req.accept_terms:
+        raise HTTPException(422, "Tick the box confirming free-plan songs belong to Melody AI, or upgrade.")
     song = await rest("POST", "songs", one=True, json={
         "user_id": uid, "title": req.title or "Untitled", "prompt": req.prompt, "lyrics": req.lyrics,
         "genre": req.genre, "language": req.language, "mood": req.mood, "status": "queued",
+        "owner": "platform" if plan == "free" else "user",
         "vocal_type": "Instrumental" if req.instrumental else req.vocal_type})
     job = await rest("POST", "generation_jobs", one=True, json={
         "user_id": uid, "song_id": song["id"], "job_type": "song", "status": "queued",
-        "progress": 0, "params": {"bpm": req.bpm, "duration": req.duration}})
+        "progress": 0, "params": {"bpm": req.bpm, "duration": min(req.duration, lim["max_seconds"])}})
     return {"job_id": job["id"], "song_id": song["id"]}
 
 
@@ -145,6 +195,9 @@ async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled
                        uid: str = Depends(user)):
     if rights.lower() not in ("on", "true", "1"):
         raise HTTPException(422, "Confirm you have the rights to this audio.")
+    plan, lim = await check_quota(uid)
+    if not lim["covers"]:
+        raise HTTPException(403, "Covers are available on the paid plans.")
     ext = Path(file.filename or "").suffix.lower()
     if ext not in SRC_TYPES:
         raise HTTPException(415, "Use an MP3, WAV, FLAC, M4A or OGG file.")
@@ -234,6 +287,112 @@ for path, msg in {
     "/api/artwork/generate": "Artwork generation is not connected: no image model is set up.",
 }.items():
     app.add_api_route(path, _not_connected(msg), methods=["POST"])
+
+
+# ---- Plans and Paystack payments ----
+_geo = {}
+
+
+@app.get("/api/geo")
+async def geo(request: Request):
+    c = request.headers.get("cf-ipcountry", "")
+    if not c or c in ("XX", "T1"):
+        ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "")
+        c = _geo.get(ip)
+        if c is None and ip:
+            try:
+                r = await http.get(GEO_URL.format(ip=ip), timeout=4)
+                t = r.text.strip()
+                c = t.upper() if r.status_code == 200 and len(t) == 2 else ""
+            except Exception:
+                c = ""
+            _geo[ip] = c
+    return {"country": (c or "").upper()}
+
+
+@app.get("/api/plan")
+async def plan_info(uid: str = Depends(user)):
+    plan, exp = await current_plan(uid)
+    lim = LIMITS[plan]
+    rows = await used(uid, lim)
+    return {"plan": plan, "expires_at": exp, "used": len(rows), "limit": lim["songs"], "window_days": lim["window_days"],
+            "max_seconds": lim["max_seconds"], "covers": lim["covers"], "rate": RATE,
+            "prices": {p: {"usd": PRICES_USD[p], "kes": kes(p)} for p in PRICES_USD}}
+
+
+class Checkout(BaseModel):
+    plan: str
+    region: str = "INTL"
+
+
+@app.post("/api/checkout")
+async def checkout(c: Checkout, u: dict = Depends(user_full)):
+    if c.plan not in PRICES_USD:
+        raise HTTPException(422, "Unknown plan.")
+    if not PAYSTACK_KEY:
+        raise HTTPException(503, "Payments are not configured yet.")
+    ref, amount = "mel_" + uuid.uuid4().hex, kes(c.plan)
+    await rest("POST", "payments", json={"user_id": u["id"], "reference": ref, "plan": c.plan, "amount_kes": amount})
+    r = await http.post("https://api.paystack.co/transaction/initialize", headers={"Authorization": f"Bearer {PAYSTACK_KEY}"}, json={
+        "email": u["email"], "amount": amount * 100, "currency": "KES", "reference": ref, "callback_url": SITE_URL + "/",
+        "channels": ["card", "mobile_money"] if c.region == "KE" else ["card"],
+        "metadata": {"user_id": u["id"], "plan": c.plan}})
+    d = r.json()
+    if r.status_code >= 300 or not d.get("status"):
+        raise HTTPException(502, "Payment provider error: " + str(d.get("message", ""))[:150])
+    return {"url": d["data"]["authorization_url"], "reference": ref}
+
+
+async def settle(pay):
+    """Confirm a payment with Paystack and extend the plan once. Safe to call repeatedly."""
+    if pay["status"] == "paid":
+        return pay
+    r = await http.get(f"https://api.paystack.co/transaction/verify/{pay['reference']}",
+                       headers={"Authorization": f"Bearer {PAYSTACK_KEY}"})
+    d = r.json().get("data") or {}
+    if r.status_code != 200 or d.get("status") != "success" or d.get("currency") != "KES" \
+            or int(d.get("amount", 0)) < pay["amount_kes"] * 100:
+        return pay
+    got = await rest("PATCH", "payments", one=True, params={"reference": f"eq.{pay['reference']}", "status": "eq.pending"},
+                     json={"status": "paid", "paid_at": now()})
+    if got:  # only the first settle extends the plan
+        uid = pay["user_id"]
+        sub = await rest("GET", "subscriptions", one=True, params={"user_id": f"eq.{uid}"})
+        base = datetime.now(timezone.utc)
+        if sub and datetime.fromisoformat(sub["expires_at"]) > base:
+            base = datetime.fromisoformat(sub["expires_at"])
+        row = {"user_id": uid, "plan": pay["plan"], "updated_at": now(),
+               "expires_at": (base + timedelta(days=PERIOD_DAYS[pay["plan"]])).isoformat()}
+        if sub:
+            await rest("PATCH", "subscriptions", params={"user_id": f"eq.{uid}"}, json=row)
+        else:
+            await rest("POST", "subscriptions", json=row)
+        pay["status"] = "paid"
+    return pay
+
+
+@app.get("/api/checkout/verify")
+async def verify_payment(reference: str, uid: str = Depends(user)):
+    pay = await rest("GET", "payments", one=True, params={"reference": f"eq.{reference}", "user_id": f"eq.{uid}"})
+    if not pay:
+        raise HTTPException(404, "Payment not found.")
+    pay = await settle(pay)
+    return {"status": pay["status"], "plan": pay["plan"]}
+
+
+@app.post("/api/paystack/webhook")
+async def paystack_webhook(request: Request, x_paystack_signature: str = Header("")):
+    raw = await request.body()
+    sig = hmac.new(PAYSTACK_KEY.encode(), raw, hashlib.sha512).hexdigest()
+    if not PAYSTACK_KEY or not hmac.compare_digest(sig, x_paystack_signature):
+        raise HTTPException(401, "Bad signature.")
+    ev = json.loads(raw)
+    ref = (ev.get("data") or {}).get("reference")
+    if ev.get("event") == "charge.success" and ref:
+        pay = await rest("GET", "payments", one=True, params={"reference": f"eq.{ref}"})
+        if pay:
+            await settle(pay)
+    return {"ok": True}
 
 
 # ---- Worker endpoints (called by the Colab/Kaggle GPU worker with X-Worker-Token) ----

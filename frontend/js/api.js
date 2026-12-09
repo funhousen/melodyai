@@ -16,7 +16,7 @@ function setSession(s) {
   session = s;
   $("#authForm").hidden = !!s; $("#who").hidden = !s;
   if (s) $("#whoMail").textContent = s.user.email;
-  if (s) { loadSongs(); loadVoices(); } else { renderSongs([]); renderVoices([]); }
+  if (s) { loadSongs(); loadVoices(); loadPlan(); } else { renderSongs([]); renderVoices([]); $("#planBox").hidden = true; }
 }
 
 function renderSongs(songs) {
@@ -65,7 +65,7 @@ window.melody = {generate: async (f) => {
   if (!session) { say("Sign in first, then generate your song."); location.hash = "#account"; return; }
   const body = {title: f.get("title") || "Untitled", prompt: f.get("prompt"), lyrics: f.get("lyrics"),
     genre: f.get("genre"), language: f.get("language"), vocal_type: f.get("vocal"), mood: f.get("mood"),
-    bpm: f.get("bpm") ? +f.get("bpm") : null, duration: +f.get("duration") || 180, instrumental: !!f.get("instrumental")};
+    bpm: f.get("bpm") ? +f.get("bpm") : null, duration: +f.get("duration") || 180, instrumental: !!f.get("instrumental"), accept_terms: !!$("#freeTerms").checked};
   try { const r = await api("/api/generate", {method: "POST", body: JSON.stringify(body)}); say("Queued. Waiting for the GPU worker..."); poll(r.job_id); }
   catch (e) { say(e.message); }
 },
@@ -87,6 +87,7 @@ async function init() {
     sb = supabase.createClient(c.supabase_url, c.anon_key);
   } catch { $("#authForm").hidden = true; $("#who").hidden = false; $("#who").textContent = "Accounts are not configured on this server yet. Add the Supabase variables in Render."; return; }
   setSession((await sb.auth.getSession()).data.session);
+  handlePaymentReturn();
   sb.auth.onAuthStateChange((ev, s) => {
     setSession(s);
     if (ev === "PASSWORD_RECOVERY") { const p = prompt("New password (8+ characters)"); if (p) sb.auth.updateUser({password: p}).then(({error}) => say(error ? error.message : "Password updated.")); }
@@ -104,6 +105,52 @@ $("#reset").onclick = async () => {
   const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo: location.origin}); say(error ? error.message : "Password reset email sent.");
 };
 $("#signOut").onclick = () => sb.auth.signOut();
+
+// ---- Plans and payments ----
+let region = "INTL", planInfo = null;
+const money = (p) => region === "KE" ? "KES " + p.kes.toLocaleString() : "$" + p.usd + " (charged as KES " + p.kes.toLocaleString() + ")";
+function renderPrices() {
+  if (!planInfo) return;
+  $("#pWeekly").textContent = money(planInfo.prices.weekly) + " per week";
+  $("#pMonthly").textContent = money(planInfo.prices.monthly) + " per month";
+}
+async function loadPlan() {
+  try {
+    const p = planInfo = await api("/api/plan");
+    $("#planBox").hidden = false;
+    const use = p.used + " of " + p.limit + " songs used in the last " + p.window_days + " days.";
+    $("#planLine").textContent = p.plan === "free" ? "Plan: Free. " + use + " Songs up to " + p.max_seconds + " seconds, no covers."
+      : "Plan: " + p.plan + ", active until " + new Date(p.expires_at).toLocaleDateString() + ". " + use;
+    $("#freeTermsBox").hidden = p.plan !== "free";
+    renderPrices();
+  } catch (e) { say(e.message); }
+}
+async function detectRegion() {
+  try { const g = await api("/api/geo"); region = g.country === "KE" ? "KE" : "INTL"; } catch {}
+  document.querySelector('input[name=region][value=' + region + ']').checked = true; renderPrices();
+}
+document.querySelectorAll("input[name=region]").forEach(r => r.onchange = () => { region = r.value; renderPrices(); });
+document.querySelectorAll("[data-plan]").forEach(b => b.onclick = async () => {
+  try {
+    const d = await api("/api/checkout", {method: "POST", body: JSON.stringify({plan: b.dataset.plan, region})});
+    location.href = d.url;
+  } catch (e) { say(e.message); }
+});
+async function handlePaymentReturn() {
+  const ref = new URLSearchParams(location.search).get("reference");
+  if (!ref || !session) return;
+  history.replaceState(null, "", location.pathname); location.hash = "#account";
+  say("Confirming your payment...");
+  try {
+    for (let i = 0; i < 5; i++) {
+      const r = await api("/api/checkout/verify?reference=" + encodeURIComponent(ref));
+      if (r.status === "paid") { say("Payment received. Your " + r.plan + " plan is active."); loadPlan(); return; }
+      await sleep(3000);
+    }
+    say("Payment not confirmed yet. If you were charged, your plan will activate shortly.");
+  } catch (e) { say(e.message); }
+}
+detectRegion();
 
 // ---- Voice Studio ----
 const PHRASES = ["The quick brown fox jumps over the lazy dog near the river.",
