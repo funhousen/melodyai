@@ -33,20 +33,17 @@
   <h1>Write the idea.<br>Hear the song.</h1>
   <p class="lead">Describe a track in English or Swahili, add your own lyrics, and Melody AI turns it into a finished song with vocals. Covers use only voices you have the right to use.</p>
   <div class="row"><a class="btn" href="#create">Create a song</a><a class="btn ghost" href="#cover">Open Cover Studio</a></div>
-  <h2>What works today</h2>
-  <ul class="status">
-    <li data-s="on">Interface, audio player, accounts and library (needs your Supabase keys)</li>
-    <li data-s="off">Song generation: instrumentals when a GPU worker is running. Sung vocals: no vocal model connected</li>
-    <li data-s="off">Covers, voices, lyrics, artwork: not connected, and they say so</li>
-    
-  </ul>
+  <svg class="keys" viewBox="0 0 420 130" role="img" aria-label="Piano keys" xmlns="http://www.w3.org/2000/svg">
+    <g class="w"><rect x="2" y="2" width="50" height="124" rx="6"/><rect x="54" y="2" width="50" height="124" rx="6"/><rect x="106" y="2" width="50" height="124" rx="6"/><rect x="158" y="2" width="50" height="124" rx="6"/><rect x="210" y="2" width="50" height="124" rx="6"/><rect x="262" y="2" width="50" height="124" rx="6"/><rect x="314" y="2" width="50" height="124" rx="6"/><rect x="366" y="2" width="50" height="124" rx="6"/></g>
+    <g class="b"><rect x="36" y="2" width="32" height="78" rx="4"/><rect x="88" y="2" width="32" height="78" rx="4"/><rect x="192" y="2" width="32" height="78" rx="4"/><rect x="244" y="2" width="32" height="78" rx="4"/><rect x="296" y="2" width="32" height="78" rx="4"/></g>
+  </svg>
 </section>
 
 <section class="view" id="create" hidden>
   <h1>Create Song</h1>
   <form class="card grid" id="songForm" novalidate>
     <label class="full">Song description
-      <textarea name="prompt" rows="3" maxlength="500" placeholder="A warm Bongo Flava love song with soft guitar and a catchy hook"></textarea></label>
+      <textarea name="prompt" rows="3" maxlength="500" placeholder="A warm Bongo Flava love song with soft keys and a catchy hook"></textarea></label>
     <label>Song title<input name="title" maxlength="80" placeholder="Untitled"></label>
     <label>Genre<select name="genre"><option>Afrobeat</option><option>Gospel</option><option>Bongo Flava</option><option>Amapiano</option><option>Hip-hop</option><option>R&amp;B</option><option>Reggae</option><option>Pop</option><option>Dancehall</option><option>Electronic</option></select></label>
     <label>Language<select name="language"><option>English</option><option>Swahili</option><option>English and Swahili</option><option>Other (depends on the model)</option></select></label>
@@ -72,7 +69,7 @@
     <label class="check full"><input type="checkbox" name="lead_only"> Lead voice only: remove backing vocals (needs a saved voice)</label>
     <label>Title<input name="title" maxlength="80" placeholder="My cover"></label>
     <label>How close to the original<select name="strength"><option value="0.4">Loose reinterpretation</option><option value="0.7" selected>Balanced</option><option value="0.95">Very close</option></select></label>
-    <label class="full">New style<textarea name="style" rows="2" maxlength="500" placeholder="Acoustic version, warm female vocals, soft guitar"></textarea></label>
+    <label class="full">New style<textarea name="style" rows="2" maxlength="500" placeholder="Acoustic version, warm female vocals, soft keys"></textarea></label>
     <label class="full">Lyrics <small>Optional</small><textarea name="lyrics" rows="5"></textarea></label>
     <label class="check full"><input type="checkbox" name="rights" id="rights"> I own this audio or have permission to use it.</label>
     <div class="full row"><button class="btn" type="submit">Create cover</button><span class="note">Re-performs the song in a new style with ACE-Step. It does not copy anyone's voice.</span></div>
@@ -146,14 +143,12 @@
   </div>
 <div class="card" id="planBox" hidden>
     <p id="planLine"></p>
-    <div class="row">
-      <label class="check"><input type="radio" name="region" value="KE"> Kenya: pay in KES with M-Pesa or card</label>
-      <label class="check"><input type="radio" name="region" value="INTL"> Outside Kenya: prices in USD, card</label>
-    </div>
+    <label class="ke" hidden>M-Pesa phone number<input id="mpPhone" inputmode="tel" placeholder="0712 345 678" autocomplete="tel"></label>
     <div class="grid">
-      <div class="card"><b>Weekly</b><p id="pWeekly"></p><button class="btn" data-plan="weekly">Pay for 1 week</button></div>
-      <div class="card"><b>Monthly</b><p id="pMonthly"></p><button class="btn" data-plan="monthly">Pay for 30 days</button></div>
+      <div class="card"><b>Weekly</b><p id="pWeekly"></p><div class="row"><button class="btn ke" data-plan="weekly" data-method="mpesa" hidden>Pay with M-Pesa</button><button class="btn ghost card-btn" data-plan="weekly" data-method="card">Pay with card</button></div></div>
+      <div class="card"><b>Monthly</b><p id="pMonthly"></p><div class="row"><button class="btn ke" data-plan="monthly" data-method="mpesa" hidden>Pay with M-Pesa</button><button class="btn ghost card-btn" data-plan="monthly" data-method="card">Pay with card</button></div></div>
     </div>
+    <p class="note ke" hidden>M-Pesa: a request appears on your phone, enter your PIN to approve. Card or bank: opens a secure Paystack page.</p>
     <p class="note">Each payment adds 7 or 30 days to your plan. Paid plans include covers, songs up to 5 minutes, and songs you own. Free-plan songs belong to Melody AI.</p>
   </div>
 </section>

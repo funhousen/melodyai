@@ -125,12 +125,34 @@ async function loadPlan() {
     renderPrices();
   } catch (e) { say(e.message); }
 }
-async function detectRegion() {
+async function detectRegion() {  // automatic: from the visitor's IP address, no manual choice
   try { const g = await api("/api/geo"); region = g.country === "KE" ? "KE" : "INTL"; } catch {}
-  document.querySelector('input[name=region][value=' + region + ']').checked = true; renderPrices();
+  document.querySelectorAll(".ke").forEach(e => e.hidden = region !== "KE");
+  document.querySelectorAll(".card-btn").forEach(e => e.textContent = region === "KE" ? "Card or bank" : "Pay with card");
+  renderPrices();
 }
-document.querySelectorAll("input[name=region]").forEach(r => r.onchange = () => { region = r.value; renderPrices(); });
+async function pollPayment(ref, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(4000);
+    const r = await api("/api/checkout/verify?reference=" + encodeURIComponent(ref));
+    if (r.status === "paid") { say("Payment received. Your " + r.plan + " plan is active."); loadPlan(); return; }
+    if (["failed", "abandoned", "reversed"].includes(r.gateway)) { say("The payment was not completed. Try again."); return; }
+  }
+  say("No confirmation yet. If you approved the payment, your plan will activate shortly.");
+}
+async function payMpesa(plan) {
+  const phone = $("#mpPhone").value.trim();
+  if (!phone) return say("Enter your M-Pesa phone number first.");
+  try {
+    say("Sending the M-Pesa request to your phone...");
+    const d = await api("/api/checkout/mpesa", {method: "POST", body: JSON.stringify({plan, phone})});
+    say("Check your phone and enter your M-Pesa PIN to pay KES " + planInfo.prices[plan].kes.toLocaleString() + ".");
+    await pollPayment(d.reference, 190000);
+  } catch (e) { say(e.message); }
+}
 document.querySelectorAll("[data-plan]").forEach(b => b.onclick = async () => {
+  if (b.dataset.method === "mpesa") return payMpesa(b.dataset.plan);
   try {
     const d = await api("/api/checkout", {method: "POST", body: JSON.stringify({plan: b.dataset.plan, region})});
     location.href = d.url;

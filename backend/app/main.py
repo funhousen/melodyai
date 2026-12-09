@@ -1,5 +1,5 @@
 """Melody AI API. Serves the frontend and the REST API from one Render service."""
-import hashlib, hmac, json, os, uuid
+import hashlib, hmac, json, os, re, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -335,12 +335,44 @@ async def checkout(c: Checkout, u: dict = Depends(user_full)):
     await rest("POST", "payments", json={"user_id": u["id"], "reference": ref, "plan": c.plan, "amount_kes": amount})
     r = await http.post("https://api.paystack.co/transaction/initialize", headers={"Authorization": f"Bearer {PAYSTACK_KEY}"}, json={
         "email": u["email"], "amount": amount * 100, "currency": "KES", "reference": ref, "callback_url": SITE_URL + "/",
-        "channels": ["card", "mobile_money"] if c.region == "KE" else ["card"],
+        **({} if c.region == "KE" else {"channels": ["card"]}),  # Kenya: show every enabled channel
         "metadata": {"user_id": u["id"], "plan": c.plan}})
     d = r.json()
     if r.status_code >= 300 or not d.get("status"):
         raise HTTPException(502, "Payment provider error: " + str(d.get("message", ""))[:150])
     return {"url": d["data"]["authorization_url"], "reference": ref}
+
+
+def ke_phone(raw):
+    d = re.sub(r"[\s\-()]", "", raw)
+    m = re.fullmatch(r"(?:\+?254|0)([17]\d{8})", d)
+    if not m:
+        raise HTTPException(422, "Enter a valid Kenyan phone number, like 0712345678.")
+    return "+254" + m.group(1)
+
+
+class MpesaReq(BaseModel):
+    plan: str
+    phone: str
+
+
+@app.post("/api/checkout/mpesa")
+async def checkout_mpesa(c: MpesaReq, u: dict = Depends(user_full)):
+    """M-Pesa STK push straight from our site: no redirect. The customer approves on their phone."""
+    if c.plan not in PRICES_USD:
+        raise HTTPException(422, "Unknown plan.")
+    if not PAYSTACK_KEY:
+        raise HTTPException(503, "Payments are not configured yet.")
+    phone = ke_phone(c.phone)
+    ref, amount = "mel_" + uuid.uuid4().hex, kes(c.plan)
+    await rest("POST", "payments", json={"user_id": u["id"], "reference": ref, "plan": c.plan, "amount_kes": amount})
+    r = await http.post("https://api.paystack.co/charge", headers={"Authorization": f"Bearer {PAYSTACK_KEY}"}, json={
+        "email": u["email"], "amount": amount * 100, "currency": "KES", "reference": ref,
+        "mobile_money": {"phone": phone, "provider": "mpesa"}, "metadata": {"user_id": u["id"], "plan": c.plan}})
+    d = r.json()
+    if r.status_code >= 300 or not d.get("status"):
+        raise HTTPException(502, "M-Pesa request failed: " + str(d.get("message", ""))[:150])
+    return {"reference": ref, "message": (d.get("data") or {}).get("display_text", "")}
 
 
 async def settle(pay):
@@ -350,6 +382,7 @@ async def settle(pay):
     r = await http.get(f"https://api.paystack.co/transaction/verify/{pay['reference']}",
                        headers={"Authorization": f"Bearer {PAYSTACK_KEY}"})
     d = r.json().get("data") or {}
+    pay["gateway"] = d.get("status")
     if r.status_code != 200 or d.get("status") != "success" or d.get("currency") != "KES" \
             or int(d.get("amount", 0)) < pay["amount_kes"] * 100:
         return pay
@@ -377,7 +410,7 @@ async def verify_payment(reference: str, uid: str = Depends(user)):
     if not pay:
         raise HTTPException(404, "Payment not found.")
     pay = await settle(pay)
-    return {"status": pay["status"], "plan": pay["plan"]}
+    return {"status": pay["status"], "plan": pay["plan"], "gateway": pay.get("gateway")}
 
 
 @app.post("/api/paystack/webhook")
