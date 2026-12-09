@@ -42,6 +42,9 @@ class AceStepEngine:
             res = self.llm.initialize(checkpoint_dir=ckpt, lm_model_path="acestep-5Hz-lm-0.6B", backend="pt", device="cuda")
             print("LM init result:", res)
             self.lm_ok = bool(res[1]) if isinstance(res, tuple) and len(res) > 1 else bool(res)
+            flag = getattr(self.llm, "llm_initialized", None)  # the handler's own state wins if it exists
+            if flag is not None:
+                self.lm_ok = bool(flag)
         except Exception:
             traceback.print_exc()
         print("Language model ready:", self.lm_ok)
