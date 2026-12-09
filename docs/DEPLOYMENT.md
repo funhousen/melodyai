@@ -17,6 +17,9 @@
 2. Open `ai-engine/notebooks/melody_worker.ipynb`, set your GitHub username in the last cell, run all.
 3. Create an instrumental song on the site. It appears in My Music Library when done.
 
+## Voice covers
+On start the worker installs Seed-VC and Demucs into /tmp (about 10 to 15 minutes, repeated each new Kaggle session). Set MELODY_VOICE=0 to skip it.
+
 ## Limits
 - Render free sleeps when idle: first load takes about a minute.
 - Colab/Kaggle sessions end and GPU quota is limited. Jobs stuck "running" for 15 minutes are requeued.

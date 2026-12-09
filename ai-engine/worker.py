@@ -1,6 +1,6 @@
 """Melody AI GPU worker. Runs in Google Colab or Kaggle and polls the API for jobs.
 Env: MELODY_API (your Render URL), WORKER_TOKEN. Optional: MELODY_ENGINE=acestep|musicgen, ACESTEP_ROOT."""
-import io, os, sys, tempfile, time, traceback
+import glob, io, os, shutil, subprocess, sys, tempfile, time, traceback
 import requests
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -10,6 +10,38 @@ ENGINE = os.environ.get("MELODY_ENGINE", "acestep")
 ACE_ROOT = os.environ.get("ACESTEP_ROOT", "/content/ACE-Step-1.5")
 LANG = {"English": "en", "Swahili": "sw", "English and Swahili": "unknown"}  # sw quality is untested
 MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
+
+
+VC_ROOT = os.environ.get("MELODY_VC_ROOT", "/tmp/melody-vc")  # /tmp has more room than /kaggle/working
+UV = shutil.which("uv") or "uv"
+VC = {}  # filled by setup_voice()
+
+
+def sh(cmd, **kw):
+    print("$", " ".join(str(c) for c in cmd)[:180], flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def first(pattern):
+    found = sorted(glob.glob(pattern, recursive=True))
+    if not found:
+        raise RuntimeError("Expected output file not found: " + os.path.basename(pattern))
+    return found[0]
+
+
+def setup_voice():
+    """Seed-VC (zero-shot singing voice conversion, GPL-3.0) and Demucs (MIT) in their own Python 3.10 env."""
+    os.makedirs(VC_ROOT, exist_ok=True)
+    sv, venv = os.path.join(VC_ROOT, "seed-vc"), os.path.join(VC_ROOT, "venv")
+    py = os.path.join(venv, "bin", "python")
+    if not os.path.isdir(sv):
+        sh(["git", "clone", "--depth", "1", "https://github.com/Plachtaa/seed-vc.git", sv])
+    if not os.path.exists(py):
+        sh([UV, "venv", venv, "--python", "3.10"])
+        sh([UV, "pip", "install", "--python", py, "-r", os.path.join(sv, "requirements.txt")])
+        sh([UV, "pip", "install", "--python", py, "--no-deps", "demucs"])
+        sh([UV, "pip", "install", "--python", py, "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm"])
+    VC.update(sv=sv, py=py)
 
 
 def call(path, **kw):
@@ -99,7 +131,49 @@ class AceStepEngine:
                               inference_steps=8, shift=3.0, thinking=False)
         return self._run(gp, out)
 
-    def generate(self, song, params, src_url=None):
+    def _voice_cover(self, params, src_url, voice_url):
+        """Separate vocals (Demucs), convert them to the user's own voice (Seed-VC), mix over the instrumental."""
+        if not VC:
+            raise RuntimeError("Voice conversion is not set up on this worker (check the worker log).")
+        if not src_url or not voice_url:
+            raise RuntimeError("Voice cover job is missing its audio files.")
+        prog = getattr(self, "progress", lambda n: None)
+        work = tempfile.mkdtemp()
+
+        def fetch(url, name):
+            r = requests.get(url, timeout=180)
+            r.raise_for_status()
+            p = os.path.join(work, name)
+            with open(p, "wb") as f:
+                f.write(r.content)
+            return p
+
+        src = fetch(src_url, "source" + (os.path.splitext(params.get("src_path", ""))[1] or ".mp3"))
+        raw = fetch(voice_url, "voice_raw" + (os.path.splitext(params.get("voice_path", ""))[1] or ".webm"))
+        voice = os.path.join(work, "voice.wav")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-t", "30", "-ar", "44100", "-ac", "1", voice])
+        prog(15)
+        sh([VC["py"], "-m", "demucs", "--two-stems", "vocals", "--mp3", "-o", os.path.join(work, "sep"), src])
+        vocals_mp3 = first(os.path.join(work, "sep", "**", "vocals.mp3"))
+        stem_mp3 = first(os.path.join(work, "sep", "**", "no_vocals.mp3"))
+        vocals = os.path.join(work, "vocals.wav")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", vocals_mp3, "-ar", "44100", vocals])
+        prog(35)
+        conv = os.path.join(work, "conv")
+        sh([VC["py"], "inference.py", "--source", vocals, "--target", voice, "--output", conv,
+            "--diffusion-steps", "30", "--length-adjust", "1.0", "--inference-cfg-rate", "0.7",
+            "--f0-condition", "True", "--auto-f0-adjust", "False", "--semi-tone-shift", "0", "--fp16", "True"],
+           cwd=VC["sv"])
+        prog(80)
+        out = os.path.join(work, "cover.mp3")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", first(os.path.join(conv, "*.wav")), "-i", stem_mp3,
+            "-filter_complex", "amix=inputs=2:duration=longest:normalize=0", "-c:a", "libmp3lame", "-q:a", "2", out])
+        with open(out, "rb") as f:
+            return f.read(), ".mp3"
+
+    def generate(self, song, params, src_url=None, voice_url=None):
+        if params.get("task") == "voice_cover":
+            return self._voice_cover(params, src_url, voice_url)
         if params.get("task") == "cover":
             return self._cover(song, params, src_url)
         from acestep.inference import GenerationParams, create_sample
@@ -139,7 +213,7 @@ class MusicGenEngine:
         self.proc = AutoProcessor.from_pretrained("facebook/musicgen-small")
         self.model = MusicgenForConditionalGeneration.from_pretrained("facebook/musicgen-small").to(self.dev)
 
-    def generate(self, song, params, src_url=None):
+    def generate(self, song, params, src_url=None, voice_url=None):
         from scipy.io import wavfile
         if song.get("vocal_type") != "Instrumental":
             raise RuntimeError("MusicGen cannot sing. Choose Instrumental or run the ACE-Step engine.")
@@ -152,9 +226,16 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 7 (covers)")
+    print("WORKER VERSION 8 (voice covers)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
+    if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
+        try:
+            setup_voice()
+            print("Voice conversion ready")
+        except Exception:
+            traceback.print_exc()
+            print("Voice conversion unavailable: voice covers will fail with a clear message.")
     print("Worker started. Polling", API)
     while True:
         try:
@@ -166,7 +247,8 @@ def main():
             print("Job", job["id"], song["title"])
             try:
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
-                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"))
+                engine.progress = lambda n, j=job["id"]: call("/worker/progress", json={"job_id": j, "progress": n})
+                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"))
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
                      files={"file": ("song" + ext, data, MIME[ext])})
                 print("Done", job["id"])

@@ -16,7 +16,7 @@ function setSession(s) {
   session = s;
   $("#authForm").hidden = !!s; $("#who").hidden = !s;
   if (s) $("#whoMail").textContent = s.user.email;
-  if (s) loadSongs(); else renderSongs([]);
+  if (s) { loadSongs(); loadVoices(); } else { renderSongs([]); renderVoices([]); }
 }
 
 function renderSongs(songs) {
@@ -104,5 +104,60 @@ $("#reset").onclick = async () => {
   const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo: location.origin}); say(error ? error.message : "Password reset email sent.");
 };
 $("#signOut").onclick = () => sb.auth.signOut();
+
+// ---- Voice Studio ----
+const PHRASES = ["The quick brown fox jumps over the lazy dog near the river.",
+  "Every morning I walk to the market and buy fresh bread.",
+  "Music helps me remember where I come from and where I’m going.",
+  "Bright lights over the city make the evening feel alive."];
+let vrec, vchunks = [], vblob = null, vtimer, vstart = 0;
+function newPhrase() { $("#phrase").textContent = PHRASES[Math.floor(Math.random() * PHRASES.length)]; }
+function renderVoices(list) {
+  const box = $("#voiceList"), sel = $("#voiceSel");
+  box.replaceChildren(); [...sel.options].slice(1).forEach(o => o.remove());
+  for (const v of list) {
+    const card = document.createElement("div"); card.className = "card row";
+    const n = document.createElement("b"); n.style.flex = "1"; n.textContent = v.voice_name;
+    const d = document.createElement("button"); d.className = "btn ghost"; d.textContent = "Delete";
+    d.onclick = async () => {
+      if (!confirm("Delete this voice?")) return;
+      try { await api("/api/voices/" + v.id, {method: "DELETE"}); loadVoices(); } catch (e) { say(e.message); }
+    };
+    card.append(n, d); box.append(card);
+    const o = document.createElement("option"); o.value = v.id; o.textContent = "My voice: " + v.voice_name; sel.append(o);
+  }
+}
+async function loadVoices() { try { renderVoices(await api("/api/voices")); } catch (e) { say(e.message); } }
+$("#newPhrase").onclick = newPhrase; newPhrase();
+$("#vrec").onclick = async () => {
+  if (vrec && vrec.state === "recording") { vrec.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    vrec = new MediaRecorder(stream); vchunks = [];
+    vrec.ondataavailable = (e) => vchunks.push(e.data);
+    vrec.onstop = () => {
+      clearTimeout(vtimer); stream.getTracks().forEach(t => t.stop());
+      if (Date.now() - vstart < 8000) { vblob = null; $("#vprev").hidden = true; say("Too short. Record at least 10 seconds."); $("#vrec").textContent = "Record again"; return; }
+      vblob = new Blob(vchunks, {type: vrec.mimeType});
+      $("#vprev").src = URL.createObjectURL(vblob); $("#vprev").hidden = false; $("#vrec").textContent = "Record again";
+    };
+    vstart = Date.now(); vrec.start(); $("#vrec").textContent = "Stop recording";
+    vtimer = setTimeout(() => { if (vrec.state === "recording") vrec.stop(); }, 30000);
+  } catch { say("Microphone access was blocked. Allow it in your browser settings and try again."); }
+};
+$("#vsave").onclick = async () => {
+  if (!session) { say("Sign in first."); location.hash = "#account"; return; }
+  if (!vblob) return say("Record your voice first.");
+  if (!$("#vconsent").checked) return say("Confirm this is your own voice.");
+  const t = vblob.type || "", ext = t.includes("ogg") ? ".ogg" : t.includes("mp4") ? ".m4a" : ".webm";
+  const fd = new FormData();
+  fd.append("file", vblob, "voice" + ext); fd.append("voice_name", $("#vname").value.trim() || "My voice"); fd.append("consent", "on");
+  try {
+    const r = await fetch("/api/voices", {method: "POST", headers: {Authorization: "Bearer " + session.access_token}, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed (" + r.status + ")");
+    say("Voice saved. Choose it in AI Cover Studio."); vblob = null; $("#vprev").hidden = true; $("#vconsent").checked = false; loadVoices();
+  } catch (e) { say(e.message); }
+};
 init();
 })();

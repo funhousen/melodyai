@@ -17,6 +17,8 @@ MAX_AUDIO = 60 * 1024 * 1024
 CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
 SRC_TYPES = {**CTYPES, ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
 MAX_SOURCE = 25 * 1024 * 1024
+VOICE_TYPES = {".webm": "audio/webm", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".mp3": "audio/mpeg"}
+MAX_VOICE = 10 * 1024 * 1024
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Melody AI")
@@ -139,7 +141,7 @@ async def delete_song(song_id: str, uid: str = Depends(user)):
 
 @app.post("/api/covers")
 async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled cover"), style: str = Form(""),
-                       strength: float = Form(0.7), lyrics: str = Form(""), rights: str = Form(""),
+                       strength: float = Form(0.7), lyrics: str = Form(""), rights: str = Form(""), voice_id: str = Form(""),
                        uid: str = Depends(user)):
     if rights.lower() not in ("on", "true", "1"):
         raise HTTPException(422, "Confirm you have the rights to this audio.")
@@ -151,18 +153,72 @@ async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled
     data = await file.read()
     if not data or len(data) > MAX_SOURCE:
         raise HTTPException(413, "File is empty or larger than 25 MB.")
+    params = {"task": "cover", "strength": strength, "rights_confirmed": True}
+    prompt, genre = style[:500], "Cover"
+    if voice_id:
+        try:
+            uuid.UUID(voice_id)
+        except ValueError:
+            raise HTTPException(422, "Invalid voice.")
+        v = await rest("GET", "voice_models", one=True, params={"id": f"eq.{voice_id}", "user_id": f"eq.{uid}"})
+        if not v:
+            raise HTTPException(404, "Voice not found.")
+        params.update({"task": "voice_cover", "voice_path": v["model_path"]})
+        prompt, genre = f"Voice: {v['voice_name']}", "Voice cover"
     path = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
+    params["src_path"] = path
     r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
                         headers=hdr({"Content-Type": SRC_TYPES[ext], "x-upsert": "true"}))
     if r.status_code >= 300:
         raise HTTPException(502, f"Storage error: {r.text[:200]}")
     song = await rest("POST", "songs", one=True, json={
-        "user_id": uid, "title": (title or "Untitled cover")[:80], "prompt": style[:500], "lyrics": lyrics[:4000],
-        "genre": "Cover", "language": "Auto", "mood": "", "vocal_type": "Cover", "status": "queued"})
+        "user_id": uid, "title": (title or "Untitled cover")[:80], "prompt": prompt, "lyrics": lyrics[:4000],
+        "genre": genre, "language": "Auto", "mood": "", "vocal_type": "Cover", "status": "queued"})
     job = await rest("POST", "generation_jobs", one=True, json={
         "user_id": uid, "song_id": song["id"], "job_type": "cover", "status": "queued", "progress": 0,
-        "params": {"task": "cover", "src_path": path, "strength": strength, "rights_confirmed": True}})
+        "params": params})
     return {"job_id": job["id"], "song_id": song["id"]}
+
+
+@app.post("/api/voices")
+async def add_voice(file: UploadFile = File(...), voice_name: str = Form("My voice"), consent: str = Form(""),
+                    uid: str = Depends(user)):
+    if consent.lower() not in ("on", "true", "1"):
+        raise HTTPException(422, "Confirm this is your own voice.")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in VOICE_TYPES:
+        raise HTTPException(415, "Unsupported recording type.")
+    data = await file.read()
+    if not data or len(data) > MAX_VOICE:
+        raise HTTPException(413, "Recording is empty or larger than 10 MB.")
+    path = f"{uid}/voices/{uuid.uuid4().hex}{ext}"
+    r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
+                        headers=hdr({"Content-Type": VOICE_TYPES[ext], "x-upsert": "true"}))
+    if r.status_code >= 300:
+        raise HTTPException(502, f"Storage error: {r.text[:200]}")
+    row = await rest("POST", "voice_models", one=True, json={
+        "user_id": uid, "voice_name": (voice_name.strip() or "My voice")[:40], "model_path": path, "consent_confirmed": True})
+    return {"id": row["id"], "voice_name": row["voice_name"]}
+
+
+@app.get("/api/voices")
+async def list_voices(uid: str = Depends(user)):
+    rows = await rest("GET", "voice_models", params={"user_id": f"eq.{uid}", "order": "created_at.desc"})
+    return [{"id": r["id"], "voice_name": r["voice_name"], "created_at": r["created_at"]} for r in rows]
+
+
+@app.delete("/api/voices/{voice_id}")
+async def delete_voice(voice_id: str, uid: str = Depends(user)):
+    try:
+        uuid.UUID(voice_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid voice.")
+    v = await rest("GET", "voice_models", one=True, params={"id": f"eq.{voice_id}", "user_id": f"eq.{uid}"})
+    if not v:
+        raise HTTPException(404, "Voice not found.")
+    await http.delete(f"{SB}/storage/v1/object/songs/{v['model_path']}", headers=hdr())
+    await rest("DELETE", "voice_models", params={"id": f"eq.{voice_id}", "user_id": f"eq.{uid}"})
+    return {"deleted": True}
 
 
 # Features whose AI models are not connected. They answer honestly instead of faking output.
@@ -172,7 +228,6 @@ def _not_connected(msg):
     return h
 
 for path, msg in {
-    "/api/voice/record": "Voice models are not connected yet.",
     "/api/lyrics/generate": "Lyrics generation is not connected: no language model is set up.",
     "/api/artwork/generate": "Artwork generation is not connected: no image model is set up.",
 }.items():
@@ -197,7 +252,9 @@ async def claim():
     await rest("PATCH", "songs", params={"id": f"eq.{job['song_id']}"}, json={"status": "running"})
     song = await rest("GET", "songs", one=True, params={"id": f"eq.{job['song_id']}"})
     src = (got.get("params") or {}).get("src_path")
-    return {"job": got, "song": song, "src_url": await sign(src) if src else None}
+    vp = (got.get("params") or {}).get("voice_path")
+    return {"job": got, "song": song, "src_url": await sign(src) if src else None,
+            "voice_url": await sign(vp) if vp else None}
 
 
 class Progress(BaseModel):
