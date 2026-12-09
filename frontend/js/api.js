@@ -15,8 +15,9 @@ async function api(path, opts = {}) {
 function setSession(s) {
   session = s;
   $("#authForm").hidden = !!s; $("#who").hidden = !s;
-  if (s) $("#whoMail").textContent = s.user.email;
+  if (s) { $("#whoMail").textContent = s.user.email; $("#myId").textContent = "User ID: " + s.user.id; }
   if (s) { loadSongs(); loadVoices(); loadPlan(); } else { renderSongs([]); renderVoices([]); $("#planBox").hidden = true; }
+  document.dispatchEvent(new CustomEvent("melody:session"));
 }
 
 function renderSongs(songs) {
@@ -80,6 +81,8 @@ cover: async (fd) => {
   } catch (e) { say(e.message); }
 }};
 
+window.melodyApi = {api, session: () => session};
+
 async function init() {
   try {
     const c = await api("/api/config");
@@ -119,9 +122,12 @@ async function loadPlan() {
     const p = planInfo = await api("/api/plan");
     $("#planBox").hidden = false;
     const use = p.used + " of " + p.limit + " songs used in the last " + p.window_days + " days.";
-    $("#planLine").textContent = p.plan === "free" ? "Plan: Free. " + use + " Songs up to " + p.max_seconds + " seconds, no covers."
+    $("#planLine").textContent = p.plan === "admin" ? "Plan: Admin. Unlimited songs and covers." : p.plan === "free" ? "Plan: Free. " + use + " Songs up to " + p.max_seconds + " seconds, no covers."
       : "Plan: " + p.plan + ", active until " + new Date(p.expires_at).toLocaleDateString() + ". " + use;
     $("#freeTermsBox").hidden = p.plan !== "free";
+    const adm = p.plan === "admin";  // admins never see pricing
+    $("#planBox").querySelectorAll(".grid, p.note").forEach(e => e.hidden = adm || (e.classList.contains("ke") && region !== "KE"));
+    $("#planBox label.ke").hidden = adm || region !== "KE";
     renderPrices();
   } catch (e) { say(e.message); }
 }

@@ -63,3 +63,10 @@ input[type=range]{accent-color:var(--v);border:0;background:none}
 .keys{display:block;width:100%;max-width:420px;margin-top:32px;filter:drop-shadow(0 8px 28px rgba(249,115,22,.35))}
 .keys .w rect{fill:var(--text);stroke:var(--v2);stroke-width:1}
 .keys .b rect{fill:var(--bg);stroke:var(--v);stroke-width:1}
+
+.tbl{width:100%;border-collapse:collapse;font-size:.9rem}
+.tbl th,.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.tbl .btn{padding:6px 12px;font-size:.85rem}
+.scroll{overflow-x:auto}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.big{font-size:1.7rem}

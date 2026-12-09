@@ -32,7 +32,10 @@ LIMITS = {  # songs counted over a rolling window; covers count as songs
     "weekly": {"songs": 15, "window_days": 7, "max_seconds": 300, "covers": True},
     "monthly": {"songs": 80, "window_days": 30, "max_seconds": 300, "covers": True},
 }
-kes = lambda plan: int(round(PRICES_USD[plan] * RATE))
+LIMITS["admin"] = {"songs": 10**9, "window_days": 7, "max_seconds": 300, "covers": True}
+CFG = {"rate": RATE}  # editable by admins at runtime
+kes = lambda plan: int(round(PRICES_USD[plan] * CFG["rate"]))
+ADMINS = {x.strip() for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip()}  # user ids, set on Render
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Melody AI")
@@ -74,6 +77,8 @@ async def user_full(authorization: str = Header(None)):
 
 
 async def current_plan(uid):
+    if uid in ADMINS:
+        return "admin", None
     row = await rest("GET", "subscriptions", one=True, params={"user_id": f"eq.{uid}"})
     if row and datetime.fromisoformat(row["expires_at"]) > datetime.now(timezone.utc):
         return row["plan"], row["expires_at"]
@@ -316,7 +321,7 @@ async def plan_info(uid: str = Depends(user)):
     lim = LIMITS[plan]
     rows = await used(uid, lim)
     return {"plan": plan, "expires_at": exp, "used": len(rows), "limit": lim["songs"], "window_days": lim["window_days"],
-            "max_seconds": lim["max_seconds"], "covers": lim["covers"], "rate": RATE,
+            "max_seconds": lim["max_seconds"], "covers": lim["covers"], "rate": CFG["rate"],
             "prices": {p: {"usd": PRICES_USD[p], "kes": kes(p)} for p in PRICES_USD}}
 
 
@@ -426,6 +431,234 @@ async def paystack_webhook(request: Request, x_paystack_signature: str = Header(
         if pay:
             await settle(pay)
     return {"ok": True}
+
+
+# ---- Admin panel (every endpoint requires the caller's user id to be in ADMIN_USER_IDS) ----
+async def admin(uid: str = Depends(user)):
+    if uid not in ADMINS:
+        raise HTTPException(403, "Admins only.")
+    return uid
+
+
+@app.get("/api/me")
+async def me(uid: str = Depends(user)):
+    return {"id": uid, "is_admin": uid in ADMINS}
+
+
+async def count(table, col="id", params=None):
+    r = await http.get(f"{SB}/rest/v1/{table}", params={"select": col, **(params or {})},
+                       headers=hdr({"Prefer": "count=exact", "Range": "0-0"}))
+    return int(r.headers.get("content-range", "*/0").split("/")[-1] or 0)
+
+
+async def fetch_all(table, params):
+    out, off = [], 0
+    while True:
+        page = await rest("GET", table, params={**params, "limit": 1000, "offset": off})
+        out += page
+        if len(page) < 1000:
+            return out
+        off += 1000
+
+
+async def email_map(ids):
+    ids = list({i for i in ids if i})
+    if not ids:
+        return {}
+    rows = await rest("GET", "profiles", params={"id": "in.(" + ",".join(ids) + ")", "select": "id,email"})
+    return {r["id"]: r["email"] for r in rows}
+
+
+async def purge_files(prefix):
+    """Delete every storage object under a folder (recursive)."""
+    async def walk(p):
+        r = await http.post(f"{SB}/storage/v1/object/list/songs", headers=hdr(), json={"prefix": p, "limit": 1000})
+        files = []
+        for o in (r.json() if r.status_code == 200 else []):
+            full = f"{p}/{o['name']}"
+            files += await walk(full) if o.get("id") is None else [full]
+        return files
+    paths = await walk(prefix)
+    if paths:
+        await http.request("DELETE", f"{SB}/storage/v1/object/songs", headers=hdr(), json={"prefixes": paths})
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(_: str = Depends(admin)):
+    week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    paid = await fetch_all("payments", {"select": "amount_kes", "status": "eq.paid"})
+    return {"users": await count("profiles"), "songs": await count("songs"),
+            "songs_7d": await count("songs", params={"created_at": f"gte.{week}"}),
+            "active_subs": await count("subscriptions", "user_id", {"expires_at": f"gt.{now()}"}),
+            "revenue_kes": sum(p["amount_kes"] for p in paid),
+            "queue": await count("generation_jobs", params={"status": "in.(queued,running)"})}
+
+
+@app.get("/api/admin/users")
+async def admin_users(q: str = "", _: str = Depends(admin)):
+    params = {"select": "id,email,created_at", "order": "created_at.desc", "limit": 200}
+    safe = re.sub(r"[^\w@.+\- ]", "", q)[:60]
+    if safe:
+        params["email"] = f"ilike.*{safe}*"
+    users = await rest("GET", "profiles", params=params)
+    subs = await rest("GET", "subscriptions", params={"user_id": "in.(" + ",".join(u["id"] for u in users) + ")"}) if users else []
+    sm = {s["user_id"]: s for s in subs}
+    return [{**u, "plan": sm.get(u["id"], {}).get("plan"), "expires_at": sm.get(u["id"], {}).get("expires_at"),
+             "is_admin": u["id"] in ADMINS} for u in users]
+
+
+class Grant(BaseModel):
+    plan: str  # weekly | monthly | none
+    days: int | None = Field(None, ge=1, le=3660)
+
+
+@app.post("/api/admin/users/{user_id}/grant")
+async def admin_grant(user_id: str, g: Grant, _: str = Depends(admin)):
+    uuid.UUID(user_id)
+    if g.plan == "none":
+        await rest("DELETE", "subscriptions", params={"user_id": f"eq.{user_id}"})
+        return {"ok": True}
+    if g.plan not in PERIOD_DAYS:
+        raise HTTPException(422, "Unknown plan.")
+    sub = await rest("GET", "subscriptions", one=True, params={"user_id": f"eq.{user_id}"})
+    base = datetime.now(timezone.utc)
+    if sub and datetime.fromisoformat(sub["expires_at"]) > base:
+        base = datetime.fromisoformat(sub["expires_at"])
+    row = {"user_id": user_id, "plan": g.plan, "updated_at": now(),
+           "expires_at": (base + timedelta(days=g.days or PERIOD_DAYS[g.plan])).isoformat()}
+    if sub:
+        await rest("PATCH", "subscriptions", params={"user_id": f"eq.{user_id}"}, json=row)
+    else:
+        await rest("POST", "subscriptions", json=row)
+    return {"ok": True}
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def admin_delete_user(user_id: str, me_id: str = Depends(admin)):
+    uuid.UUID(user_id)
+    if user_id in ADMINS:
+        raise HTTPException(422, "Admin accounts cannot be deleted here.")
+    await purge_files(user_id)  # songs, uploaded sources, voice recordings
+    r = await http.delete(f"{SB}/auth/v1/admin/users/{user_id}", headers=hdr())
+    if r.status_code >= 300:
+        raise HTTPException(502, "Could not delete the user: " + r.text[:150])
+    return {"deleted": True}
+
+
+@app.get("/api/admin/songs")
+async def admin_songs(_: str = Depends(admin)):
+    songs = await rest("GET", "songs", params={"order": "created_at.desc", "limit": 100,
+        "select": "id,user_id,title,genre,vocal_type,status,owner,error_message,created_at"})
+    em = await email_map([s["user_id"] for s in songs])
+    return [{**s, "email": em.get(s["user_id"])} for s in songs]
+
+
+@app.get("/api/admin/songs/{song_id}/url")
+async def admin_song_url(song_id: str, _: str = Depends(admin)):
+    s = await rest("GET", "songs", one=True, params={"id": f"eq.{song_id}"})
+    url = await sign(s.get("audio_path")) if s else None
+    if not url:
+        raise HTTPException(404, "No audio for this song.")
+    return {"url": url}
+
+
+@app.delete("/api/admin/songs/{song_id}")
+async def admin_delete_song(song_id: str, _: str = Depends(admin)):
+    s = await rest("GET", "songs", one=True, params={"id": f"eq.{song_id}"})
+    if not s:
+        raise HTTPException(404, "Song not found.")
+    job = await rest("GET", "generation_jobs", one=True, params={"song_id": f"eq.{song_id}"})
+    for path in (s.get("audio_path"), ((job or {}).get("params") or {}).get("src_path")):
+        if path:
+            await http.delete(f"{SB}/storage/v1/object/songs/{path}", headers=hdr())
+    await rest("DELETE", "songs", params={"id": f"eq.{song_id}"})
+    return {"deleted": True}
+
+
+@app.get("/api/admin/jobs")
+async def admin_jobs(_: str = Depends(admin)):
+    jobs = await rest("GET", "generation_jobs", params={"order": "created_at.desc", "limit": 100,
+        "select": "id,user_id,song_id,job_type,status,progress,error_message,model_name,created_at"})
+    em = await email_map([j["user_id"] for j in jobs])
+    return [{**j, "email": em.get(j["user_id"])} for j in jobs]
+
+
+@app.post("/api/admin/jobs/{job_id}/{action}")
+async def admin_job_action(job_id: str, action: str, _: str = Depends(admin)):
+    if action not in ("retry", "cancel"):
+        raise HTTPException(404, "Unknown action.")
+    retry = action == "retry"
+    job = await rest("PATCH", "generation_jobs", one=True, params={"id": f"eq.{job_id}"}, json={
+        "status": "queued" if retry else "failed", "progress": 0, "updated_at": now(),
+        "error_message": None if retry else "Cancelled by an admin"})
+    if not job:
+        raise HTTPException(404, "Job not found.")
+    await rest("PATCH", "songs", params={"id": f"eq.{job['song_id']}"},
+               json={"status": "queued" if retry else "failed", "error_message": None if retry else "Cancelled by an admin"})
+    return {"ok": True}
+
+
+@app.get("/api/admin/payments")
+async def admin_payments(_: str = Depends(admin)):
+    rows = await rest("GET", "payments", params={"order": "created_at.desc", "limit": 100})
+    em = await email_map([p["user_id"] for p in rows])
+    return [{**p, "email": em.get(p["user_id"])} for p in rows]
+
+
+def apply_settings(v):
+    if "rate" in v:
+        CFG["rate"] = float(v["rate"])
+    for p, usd in (v.get("prices") or {}).items():
+        if p in PRICES_USD:
+            PRICES_USD[p] = float(usd)
+    for p, lim in (v.get("limits") or {}).items():
+        if p in LIMITS and p != "admin":
+            LIMITS[p].update({k: lim[k] for k in ("songs", "window_days", "max_seconds", "covers") if k in lim})
+
+
+def current_settings():
+    return {"rate": CFG["rate"], "prices": dict(PRICES_USD), "limits": {p: dict(LIMITS[p]) for p in ("free", "weekly", "monthly")}}
+
+
+@app.get("/api/admin/settings")
+async def admin_get_settings(_: str = Depends(admin)):
+    return current_settings()
+
+
+class SettingsReq(BaseModel):
+    rate: float = Field(ge=50, le=500)
+    prices: dict[str, float]
+    limits: dict[str, dict]
+
+
+@app.put("/api/admin/settings")
+async def admin_save_settings(s: SettingsReq, _: str = Depends(admin)):
+    for p, usd in s.prices.items():
+        if p not in PRICES_USD or not 0.5 <= usd <= 1000:
+            raise HTTPException(422, "Prices must be between 0.5 and 1000 USD.")
+    for p, lim in s.limits.items():
+        if p not in ("free", "weekly", "monthly"):
+            raise HTTPException(422, "Unknown plan.")
+        if not (0 <= int(lim.get("songs", 0)) <= 100000 and 1 <= int(lim.get("window_days", 1)) <= 365
+                and 10 <= int(lim.get("max_seconds", 60)) <= 600):
+            raise HTTPException(422, "A limit is out of range.")
+        lim["covers"] = bool(lim.get("covers"))
+    value = {"rate": s.rate, "prices": s.prices, "limits": s.limits}
+    if await rest("GET", "app_settings", one=True, params={"key": "eq.config"}):
+        await rest("PATCH", "app_settings", params={"key": "eq.config"}, json={"value": value, "updated_at": now()})
+    else:
+        await rest("POST", "app_settings", json={"key": "config", "value": value})
+    apply_settings(value)
+    return current_settings()
+
+
+@app.on_event("startup")
+async def load_settings():
+    try:
+        row = await rest("GET", "app_settings", one=True, params={"key": "eq.config"})
+        apply_settings((row or {}).get("value") or {})
+    except Exception:
+        pass  # table not created yet: defaults stay
 
 
 # ---- Worker endpoints (called by the Colab/Kaggle GPU worker with X-Worker-Token) ----
