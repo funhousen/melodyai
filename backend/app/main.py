@@ -1,5 +1,5 @@
 """Melody AI API. Serves the frontend and the REST API from one Render service."""
-import hmac, os
+import hmac, os, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,6 +15,8 @@ WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
 STALE_SECONDS = 900          # a running job with no progress for 15 min is requeued
 MAX_AUDIO = 60 * 1024 * 1024
 CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
+SRC_TYPES = {**CTYPES, ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
+MAX_SOURCE = 25 * 1024 * 1024
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Melody AI")
@@ -125,10 +127,42 @@ async def delete_song(song_id: str, uid: str = Depends(user)):
     s = await rest("GET", "songs", one=True, params={"id": f"eq.{song_id}", "user_id": f"eq.{uid}"})
     if not s:
         raise HTTPException(404, "Song not found.")
+    job = await rest("GET", "generation_jobs", one=True, params={"song_id": f"eq.{song_id}"})
+    src = ((job or {}).get("params") or {}).get("src_path")
+    if src:  # also remove the uploaded source file
+        await http.delete(f"{SB}/storage/v1/object/songs/{src}", headers=hdr())
     if s.get("audio_path"):
         await http.delete(f"{SB}/storage/v1/object/songs/{s['audio_path']}", headers=hdr())
     await rest("DELETE", "songs", params={"id": f"eq.{song_id}", "user_id": f"eq.{uid}"})
     return {"deleted": True}
+
+
+@app.post("/api/covers")
+async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled cover"), style: str = Form(""),
+                       strength: float = Form(0.7), lyrics: str = Form(""), rights: str = Form(""),
+                       uid: str = Depends(user)):
+    if rights.lower() not in ("on", "true", "1"):
+        raise HTTPException(422, "Confirm you have the rights to this audio.")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in SRC_TYPES:
+        raise HTTPException(415, "Use an MP3, WAV, FLAC, M4A or OGG file.")
+    if not 0.1 <= strength <= 1.0:
+        raise HTTPException(422, "Strength must be between 0.1 and 1.0.")
+    data = await file.read()
+    if not data or len(data) > MAX_SOURCE:
+        raise HTTPException(413, "File is empty or larger than 25 MB.")
+    path = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
+    r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
+                        headers=hdr({"Content-Type": SRC_TYPES[ext], "x-upsert": "true"}))
+    if r.status_code >= 300:
+        raise HTTPException(502, f"Storage error: {r.text[:200]}")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": (title or "Untitled cover")[:80], "prompt": style[:500], "lyrics": lyrics[:4000],
+        "genre": "Cover", "language": "Auto", "mood": "", "vocal_type": "Cover", "status": "queued"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "cover", "status": "queued", "progress": 0,
+        "params": {"task": "cover", "src_path": path, "strength": strength, "rights_confirmed": True}})
+    return {"job_id": job["id"], "song_id": song["id"]}
 
 
 # Features whose AI models are not connected. They answer honestly instead of faking output.
@@ -138,7 +172,6 @@ def _not_connected(msg):
     return h
 
 for path, msg in {
-    "/api/covers": "AI covers are not connected: vocal separation and voice conversion models are not set up.",
     "/api/voice/record": "Voice models are not connected yet.",
     "/api/lyrics/generate": "Lyrics generation is not connected: no language model is set up.",
     "/api/artwork/generate": "Artwork generation is not connected: no image model is set up.",
@@ -163,7 +196,8 @@ async def claim():
         return {"job": None}
     await rest("PATCH", "songs", params={"id": f"eq.{job['song_id']}"}, json={"status": "running"})
     song = await rest("GET", "songs", one=True, params={"id": f"eq.{job['song_id']}"})
-    return {"job": got, "song": song}
+    src = (got.get("params") or {}).get("src_path")
+    return {"job": got, "song": song, "src_url": await sign(src) if src else None}
 
 
 class Progress(BaseModel):

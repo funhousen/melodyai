@@ -68,6 +68,16 @@ window.melody = {generate: async (f) => {
     bpm: f.get("bpm") ? +f.get("bpm") : null, duration: +f.get("duration") || 180, instrumental: !!f.get("instrumental")};
   try { const r = await api("/api/generate", {method: "POST", body: JSON.stringify(body)}); say("Queued. Waiting for the GPU worker..."); poll(r.job_id); }
   catch (e) { say(e.message); }
+},
+cover: async (fd) => {
+  if (!session) { say("Sign in first, then create your cover."); location.hash = "#account"; return; }
+  try {
+    say("Uploading...");
+    const r = await fetch("/api/covers", {method: "POST", headers: {Authorization: "Bearer " + session.access_token}, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed (" + r.status + ")");
+    say("Uploaded. Waiting for the GPU worker..."); poll(d.job_id);
+  } catch (e) { say(e.message); }
 }};
 
 async function init() {

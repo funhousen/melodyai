@@ -40,31 +40,11 @@ $("#songForm").addEventListener("submit", (e) => {
 $("#coverForm").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!$("#coverFile").files.length) return say("Choose a song file first.");
-  if (!$("#rights").checked) return say("Confirm you have the rights to the audio and the voice before continuing.");
-  needBackend("AI covers");
+  if (!$("#rights").checked) return say("Confirm you have the rights to this audio before continuing.");
+  window.melody.cover(new FormData(e.target));
 });
 $("#lyricsForm").addEventListener("submit", (e) => { e.preventDefault(); needBackend("Lyrics generation"); });
 $("#artForm").addEventListener("submit", (e) => { e.preventDefault(); needBackend("Artwork generation"); });
-
-// Browser voice recording (local preview only; upload comes with the backend)
-let rec, chunks = [];
-$("#recBtn").onclick = async () => {
-  const btn = $("#recBtn"), msg = $("#recMsg");
-  if (rec && rec.state === "recording") { rec.stop(); return; }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    rec = new MediaRecorder(stream); chunks = [];
-    rec.ondataavailable = (e) => chunks.push(e.data);
-    rec.onstop = () => {
-      stream.getTracks().forEach(t => t.stop());
-      msg.textContent = "Recorded: ";
-      const a = document.createElement("audio");
-      a.controls = true; a.src = URL.createObjectURL(new Blob(chunks, {type: rec.mimeType}));
-      msg.appendChild(a); btn.textContent = "Record again";
-    };
-    rec.start(); btn.textContent = "Stop recording"; msg.textContent = "Recording...";
-  } catch { say("Microphone access was blocked. Allow it in your browser settings and try again."); }
-};
 
 // Player
 const audio = $("#audio"), seek = $("#seek"), playBtn = $("#play"), wave = $("#wave");

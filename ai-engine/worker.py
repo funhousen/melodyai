@@ -71,8 +71,38 @@ class AceStepEngine:
             print("Language model not loaded:", e)
         print("Language model ready:", self.lm_ok)
 
-    def generate(self, song, params):
-        from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
+    def _run(self, gp, out):
+        from acestep.inference import GenerationConfig, generate_music
+        err = None
+        for fmt in ("mp3", "flac"):  # mp3 keeps files small; flac is the fallback if mp3 encoding fails
+            res = generate_music(self.dit, self.llm, gp, GenerationConfig(batch_size=1, audio_format=fmt), save_dir=out)
+            if res.success and res.audios:
+                path = res.audios[0]["path"]
+                with open(path, "rb") as f:
+                    return f.read(), os.path.splitext(path)[1].lower()
+            err = res.error
+        raise RuntimeError("ACE-Step failed: " + str(err))
+
+    def _cover(self, song, params, src_url):
+        """Re-perform an uploaded song in a new style (ACE-Step cover task). No voice cloning."""
+        from acestep.inference import GenerationParams
+        if not src_url:
+            raise RuntimeError("Cover job has no source audio.")
+        out = tempfile.mkdtemp()
+        src = os.path.join(out, "source" + (os.path.splitext(params.get("src_path", ""))[1] or ".mp3"))
+        r = requests.get(src_url, timeout=180)
+        r.raise_for_status()
+        with open(src, "wb") as f:
+            f.write(r.content)
+        gp = GenerationParams(task_type="cover", src_audio=src, caption=(song.get("prompt") or "")[:500],
+                              lyrics=(song.get("lyrics") or "")[:4000], audio_cover_strength=float(params.get("strength", 0.7)),
+                              inference_steps=8, shift=3.0, thinking=False)
+        return self._run(gp, out)
+
+    def generate(self, song, params, src_url=None):
+        if params.get("task") == "cover":
+            return self._cover(song, params, src_url)
+        from acestep.inference import GenerationParams, create_sample
         instrumental = song.get("vocal_type") == "Instrumental"
         lang = LANG.get(song.get("language"), "unknown")
         parts = [song.get("genre"), song.get("mood"),
@@ -95,15 +125,7 @@ class AceStepEngine:
                               instrumental=instrumental, vocal_language=lang, bpm=params.get("bpm"),
                               duration=float(params.get("duration") or 180),
                               inference_steps=8, shift=3.0, thinking=self.lm_ok)  # turbo settings from the docs
-        out, err = tempfile.mkdtemp(), None
-        for fmt in ("mp3", "flac"):  # mp3 keeps files small; flac is the fallback if mp3 encoding fails
-            res = generate_music(self.dit, self.llm, gp, GenerationConfig(batch_size=1, audio_format=fmt), save_dir=out)
-            if res.success and res.audios:
-                path = res.audios[0]["path"]
-                with open(path, "rb") as f:
-                    return f.read(), os.path.splitext(path)[1].lower()
-            err = res.error
-        raise RuntimeError("ACE-Step failed: " + str(err))
+        return self._run(gp, tempfile.mkdtemp())
 
 
 class MusicGenEngine:
@@ -117,7 +139,7 @@ class MusicGenEngine:
         self.proc = AutoProcessor.from_pretrained("facebook/musicgen-small")
         self.model = MusicgenForConditionalGeneration.from_pretrained("facebook/musicgen-small").to(self.dev)
 
-    def generate(self, song, params):
+    def generate(self, song, params, src_url=None):
         from scipy.io import wavfile
         if song.get("vocal_type") != "Instrumental":
             raise RuntimeError("MusicGen cannot sing. Choose Instrumental or run the ACE-Step engine.")
@@ -130,7 +152,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 6 (offload, no LM)")
+    print("WORKER VERSION 7 (covers)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     print("Worker started. Polling", API)
@@ -144,7 +166,7 @@ def main():
             print("Job", job["id"], song["title"])
             try:
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
-                data, ext = engine.generate(song, job.get("params") or {})
+                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"))
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
                      files={"file": ("song" + ext, data, MIME[ext])})
                 print("Done", job["id"])

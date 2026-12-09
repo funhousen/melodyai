@@ -63,20 +63,22 @@
 
 <section class="view" id="cover" hidden>
   <h1>AI Cover Studio</h1>
-  <p class="lead">Separate vocals, convert them with a voice you are allowed to use, and remix over the original instrumental.</p>
+  <p class="lead">Upload a song you have the rights to and have it re-performed in a new style.</p>
   <form class="card grid" id="coverForm">
-    <label class="full">Song file<input type="file" id="coverFile" accept="audio/*"></label>
-    <label>Voice<select disabled><option>No voices available yet</option></select></label>
-    <div class="full"><button class="btn ghost" type="button" id="recBtn">Record voice</button> <span class="note" id="recMsg">Records in your browser. Nothing is uploaded until the backend exists.</span></div>
-    <label class="check full"><input type="checkbox" id="rights"> I own this audio or have permission to use it, and I have permission to use the chosen voice.</label>
-    <div class="full row"><button class="btn" type="submit">Create cover</button><span class="note">Pipeline: separate, convert, mix. Not connected (Phase 5).</span></div>
+    <label class="full">Song file <small>MP3 or WAV, up to 25 MB, ideally under 4 minutes</small><input type="file" name="file" id="coverFile" accept="audio/*"></label>
+    <label>Title<input name="title" maxlength="80" placeholder="My cover"></label>
+    <label>How close to the original<select name="strength"><option value="0.4">Loose reinterpretation</option><option value="0.7" selected>Balanced</option><option value="0.95">Very close</option></select></label>
+    <label class="full">New style<textarea name="style" rows="2" maxlength="500" placeholder="Acoustic version, warm female vocals, soft guitar"></textarea></label>
+    <label class="full">Lyrics <small>Optional</small><textarea name="lyrics" rows="5"></textarea></label>
+    <label class="check full"><input type="checkbox" name="rights" id="rights"> I own this audio or have permission to use it.</label>
+    <div class="full row"><button class="btn" type="submit">Create cover</button><span class="note">Re-performs the song in a new style with ACE-Step. It does not copy anyone's voice.</span></div>
   </form>
 </section>
 
 <section class="view" id="voice" hidden>
   <h1>Voice Studio</h1>
   <p class="lead">Add your own voice or a voice that has given you written permission. Impersonating other people is not allowed.</p>
-  <div class="card"><p>Voice models: <b>none yet</b>. Training and storage arrive with Phase 5.</p>
+  <div class="card"><p>Voice models: <b>none yet</b>. This feature is not available yet.</p>
   <label class="check"><input type="checkbox" disabled> I confirm this is my voice or I have explicit permission.</label></div>
 </section>
 
