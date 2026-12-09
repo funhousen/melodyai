@@ -30,7 +30,20 @@ class AceStepEngine:
         from acestep.handler import AceStepHandler
         from acestep.llm_inference import LLMHandler
         self.dit, self.llm = AceStepHandler(), LLMHandler()
+        # T4/P100 GPUs have no bfloat16 and float16 overflows to NaN in the DiT, so default to float32.
+        os.environ.setdefault("ACESTEP_DTYPE", "float32")
         self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
+        import torch
+        want = os.environ["ACESTEP_DTYPE"]
+        print("DiT dtype after init:", getattr(self.dit, "dtype", None), "| wanted:", want)
+        if want == "float32" and getattr(self.dit, "dtype", None) != torch.float32:
+            for n in ("model", "vae", "text_encoder"):  # the env var was not honoured: cast by hand
+                m = getattr(self.dit, n, None)
+                if m is not None and hasattr(m, "to"):
+                    m.to(torch.float32)
+            self.dit.dtype = torch.float32
+            print("Forced float32")
+        torch.cuda.empty_cache()
         lm_dir = os.path.join(ckpt, "acestep-5Hz-lm-0.6B")
         if not os.path.isdir(lm_dir):
             try:
@@ -108,7 +121,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 4 (lyrics fallback)")
+    print("WORKER VERSION 5 (float32 fix)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     print("Worker started. Polling", API)
