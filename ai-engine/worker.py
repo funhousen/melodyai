@@ -45,7 +45,21 @@ def setup_voice():
         sh([py, "-m", "pip", "install", "-q", "--no-deps", "demucs"])
         sh([py, "-m", "pip", "install", "-q", "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm", "sphn"])
         open(ready, "w").close()
-    VC.update(sv=sv, py=py)
+    # Lead-vocal extraction (UVR karaoke model via audio-separator) in its own env so it cannot break Seed-VC
+    sep_env = os.path.join(VC_ROOT, "venv-sep")
+    sep_py, sep_ready = os.path.join(sep_env, "bin", "python"), os.path.join(sep_env, ".ready")
+    sep_bin = os.path.join(sep_env, "bin", "audio-separator")
+    try:
+        if not os.path.exists(sep_ready):
+            if not os.path.exists(sep_py):
+                sh([UV, "venv", sep_env, "--python", "3.10"])
+            sh([UV, "pip", "install", "--python", sep_py, "audio-separator[cpu]"])
+            open(sep_ready, "w").close()
+    except Exception:
+        traceback.print_exc()
+        print("Lead-vocal separation unavailable: 'Lead voice only' jobs will fail with a clear message.")
+        sep_bin = None
+    VC.update(sv=sv, py=py, sep=sep_bin)
 
 
 def call(path, **kw):
@@ -162,6 +176,13 @@ class AceStepEngine:
         stem_mp3 = first(os.path.join(work, "sep", "**", "no_vocals.mp3"))
         vocals = os.path.join(work, "vocals.wav")
         sh(["ffmpeg", "-y", "-loglevel", "error", "-i", vocals_mp3, "-ar", "44100", vocals])
+        if params.get("lead_only"):  # drop backing vocals: karaoke model keeps the lead voice
+            if not VC.get("sep"):
+                raise RuntimeError("Lead-vocal separation is not set up on this worker (check the worker log).")
+            lead_dir = os.path.join(work, "lead")
+            sh([VC["sep"], vocals, "--model_filename", "UVR_MDXNET_KARA_2.onnx", "--output_format", "WAV",
+                "--output_dir", lead_dir, "--single_stem", "Vocals"])
+            vocals = first(os.path.join(lead_dir, "*(Vocals)*.wav"))
         prog(35)
         conv = os.path.join(work, "conv")
         sh([VC["py"], "inference.py", "--source", vocals, "--target", voice, "--output", conv,
@@ -234,7 +255,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 11 (vocals only)")
+    print("WORKER VERSION 12 (lead voice only)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs

@@ -141,7 +141,7 @@ async def delete_song(song_id: str, uid: str = Depends(user)):
 
 @app.post("/api/covers")
 async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled cover"), style: str = Form(""),
-                       strength: float = Form(0.7), lyrics: str = Form(""), rights: str = Form(""), voice_id: str = Form(""), vocals_only: str = Form(""),
+                       strength: float = Form(0.7), lyrics: str = Form(""), rights: str = Form(""), voice_id: str = Form(""), vocals_only: str = Form(""), lead_only: str = Form(""),
                        uid: str = Depends(user)):
     if rights.lower() not in ("on", "true", "1"):
         raise HTTPException(422, "Confirm you have the rights to this audio.")
@@ -164,7 +164,8 @@ async def create_cover(file: UploadFile = File(...), title: str = Form("Untitled
         if not v:
             raise HTTPException(404, "Voice not found.")
         params.update({"task": "voice_cover", "voice_path": v["model_path"],
-                       "vocals_only": vocals_only.lower() in ("on", "true", "1")})
+                       "vocals_only": vocals_only.lower() in ("on", "true", "1"),
+                       "lead_only": lead_only.lower() in ("on", "true", "1")})
         prompt, genre = f"Voice: {v['voice_name']}", "Voice cover"
     path = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
     params["src_path"] = path
