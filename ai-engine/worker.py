@@ -17,6 +17,25 @@ UV = shutil.which("uv") or "uv"
 VC = {}  # filled by setup_voice()
 
 
+def force_fp32(obj, depth=0, seen=None):
+    """Cast every module and float tensor reachable from the handler to float32 (T4 GPUs overflow in float16)."""
+    import torch
+    seen = seen if seen is not None else set()
+    if id(obj) in seen or depth > 3:
+        return
+    seen.add(id(obj))
+    attrs = getattr(obj, "__dict__", None)
+    if attrs is None:
+        return
+    for k, v in list(attrs.items()):
+        if isinstance(v, torch.nn.Module):
+            v.to(torch.float32)
+        elif isinstance(v, torch.Tensor) and v.is_floating_point():
+            setattr(obj, k, v.to(torch.float32))
+        elif hasattr(v, "__dict__") and not isinstance(v, type):
+            force_fp32(v, depth + 1, seen)
+
+
 def sh(cmd, **kw):
     print("$", " ".join(str(c) for c in cmd)[:180], flush=True)
     subprocess.run(cmd, check=True, **kw)
@@ -99,6 +118,8 @@ class AceStepEngine:
                     m.to(torch.float32)
             self.dit.dtype = torch.float32
             print("Forced float32")
+        if want == "float32":
+            force_fp32(self.dit)
         torch.cuda.empty_cache()
         lm_dir = os.path.join(ckpt, "acestep-5Hz-lm-0.6B")
         if not os.path.isdir(lm_dir):
@@ -255,7 +276,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 12 (lead voice only)")
+    print("WORKER VERSION 13 (fp32 everywhere)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
