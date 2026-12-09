@@ -106,6 +106,6 @@ addEventListener("resize", drawWave);
 window.loadTrack = (url, title, meta) => {
   audio.src = url; peaks = []; drawWave();
   $("#pTitle").textContent = title; $("#pMeta").textContent = meta;
-  const dl = $("#dl"); dl.href = url; dl.download = title + ".wav"; dl.hidden = false;
+  const dl = $("#dl"); dl.href = url; dl.download = title + ((url.split("?")[0].match(/\.\w+$/) || [".mp3"])[0]); dl.hidden = false;
   audio.play();
 };
