@@ -31,7 +31,20 @@ class AceStepEngine:
         from acestep.llm_inference import LLMHandler
         self.dit, self.llm = AceStepHandler(), LLMHandler()
         self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
-        self.llm.initialize(checkpoint_dir=ckpt, lm_model_path="acestep-5Hz-lm-0.6B", backend="pt", device="cuda")
+        lm_dir = os.path.join(ckpt, "acestep-5Hz-lm-0.6B")
+        if not os.path.isdir(lm_dir):
+            try:
+                snapshot_download("ACE-Step/acestep-5Hz-lm-0.6B", local_dir=lm_dir)
+            except Exception as e:
+                print("LM download failed:", e)
+        self.lm_ok = False
+        try:
+            res = self.llm.initialize(checkpoint_dir=ckpt, lm_model_path="acestep-5Hz-lm-0.6B", backend="pt", device="cuda")
+            print("LM init result:", res)
+            self.lm_ok = bool(res[1]) if isinstance(res, tuple) and len(res) > 1 else bool(res)
+        except Exception:
+            traceback.print_exc()
+        print("Language model ready:", self.lm_ok)
 
     def generate(self, song, params):
         from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
@@ -42,6 +55,8 @@ class AceStepEngine:
                  (song.get("prompt") or "").strip()]
         caption = ", ".join(p for p in parts if p)[:500]
         lyrics = "[Instrumental]" if instrumental else (song.get("lyrics") or "").strip()
+        if not instrumental and not lyrics and not self.lm_ok:
+            raise RuntimeError("The lyrics model is not available on this worker. Paste your own lyrics and try again.")
         if not instrumental and not lyrics:  # no lyrics supplied: let the planner LM write them
             s = create_sample(self.llm, query=song.get("prompt") or caption, instrumental=False,
                               vocal_language=None if lang == "unknown" else lang)
@@ -51,7 +66,7 @@ class AceStepEngine:
         gp = GenerationParams(task_type="text2music", caption=caption, lyrics=lyrics[:4000],
                               instrumental=instrumental, vocal_language=lang, bpm=params.get("bpm"),
                               duration=float(params.get("duration") or 180),
-                              inference_steps=8, shift=3.0, thinking=True)  # turbo settings from the docs
+                              inference_steps=8, shift=3.0, thinking=self.lm_ok)  # turbo settings from the docs
         out, err = tempfile.mkdtemp(), None
         for fmt in ("mp3", "flac"):  # mp3 keeps files small; flac is the fallback if mp3 encoding fails
             res = generate_music(self.dit, self.llm, gp, GenerationConfig(batch_size=1, audio_format=fmt), save_dir=out)
