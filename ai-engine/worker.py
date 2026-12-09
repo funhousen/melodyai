@@ -43,7 +43,7 @@ def setup_voice():
         sh([UV, "pip", "install", "--python", py, "pip"])  # uv cannot parse the --pre line in Seed-VC's requirements
         sh([py, "-m", "pip", "install", "-q", "-r", os.path.join(sv, "requirements.txt")])
         sh([py, "-m", "pip", "install", "-q", "--no-deps", "demucs"])
-        sh([py, "-m", "pip", "install", "-q", "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm"])
+        sh([py, "-m", "pip", "install", "-q", "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm", "sphn"])
         open(ready, "w").close()
     VC.update(sv=sv, py=py)
 
@@ -230,7 +230,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 9 (voice setup fix)")
+    print("WORKER VERSION 10 (sphn for demucs)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
