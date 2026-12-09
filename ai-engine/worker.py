@@ -3,6 +3,7 @@ Env: MELODY_API (your Render URL), WORKER_TOKEN. Optional: MELODY_ENGINE=acestep
 import io, os, sys, tempfile, time, traceback
 import requests
 
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 API = os.environ["MELODY_API"].rstrip("/")
 HEAD = {"X-Worker-Token": os.environ["WORKER_TOKEN"]}
 ENGINE = os.environ.get("MELODY_ENGINE", "acestep")
@@ -32,7 +33,12 @@ class AceStepEngine:
         self.dit, self.llm = AceStepHandler(), LLMHandler()
         # T4/P100 GPUs have no bfloat16 and float16 overflows to NaN in the DiT, so default to float32.
         os.environ.setdefault("ACESTEP_DTYPE", "float32")
-        self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
+        try:  # offload keeps idle parts on the CPU so a 15 GB T4 can hold the float32 model
+            self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda",
+                                        offload_to_cpu=True)
+        except TypeError:
+            print("offload_to_cpu not accepted, initialising without it")
+            self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
         import torch
         want = os.environ["ACESTEP_DTYPE"]
         print("DiT dtype after init:", getattr(self.dit, "dtype", None), "| wanted:", want)
@@ -51,15 +57,18 @@ class AceStepEngine:
             except Exception as e:
                 print("LM download failed:", e)
         self.lm_ok = False
+        use_lm = os.environ.get("MELODY_LM", "0") == "1"  # off by default: saves VRAM, lyrics must be supplied
         try:
+            if not use_lm:
+                raise RuntimeError("lyrics language model disabled (set MELODY_LM=1 to enable)")
             res = self.llm.initialize(checkpoint_dir=ckpt, lm_model_path="acestep-5Hz-lm-0.6B", backend="pt", device="cuda")
             print("LM init result:", res)
             self.lm_ok = bool(res[1]) if isinstance(res, tuple) and len(res) > 1 else bool(res)
             flag = getattr(self.llm, "llm_initialized", None)  # the handler's own state wins if it exists
             if flag is not None:
                 self.lm_ok = bool(flag)
-        except Exception:
-            traceback.print_exc()
+        except Exception as e:
+            print("Language model not loaded:", e)
         print("Language model ready:", self.lm_ok)
 
     def generate(self, song, params):
@@ -121,7 +130,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 5 (float32 fix)")
+    print("WORKER VERSION 6 (offload, no LM)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     print("Worker started. Polling", API)
