@@ -36,11 +36,15 @@ def setup_voice():
     py = os.path.join(venv, "bin", "python")
     if not os.path.isdir(sv):
         sh(["git", "clone", "--depth", "1", "https://github.com/Plachtaa/seed-vc.git", sv])
-    if not os.path.exists(py):
-        sh([UV, "venv", venv, "--python", "3.10"])
-        sh([UV, "pip", "install", "--python", py, "-r", os.path.join(sv, "requirements.txt")])
-        sh([UV, "pip", "install", "--python", py, "--no-deps", "demucs"])
-        sh([UV, "pip", "install", "--python", py, "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm"])
+    ready = os.path.join(venv, ".ready")  # marker so a half-finished install is retried, not skipped
+    if not os.path.exists(ready):
+        if not os.path.exists(py):
+            sh([UV, "venv", venv, "--python", "3.10"])
+        sh([UV, "pip", "install", "--python", py, "pip"])  # uv cannot parse the --pre line in Seed-VC's requirements
+        sh([py, "-m", "pip", "install", "-q", "-r", os.path.join(sv, "requirements.txt")])
+        sh([py, "-m", "pip", "install", "-q", "--no-deps", "demucs"])
+        sh([py, "-m", "pip", "install", "-q", "dora-search", "einops", "julius", "lameenc", "openunmix", "pyyaml", "tqdm"])
+        open(ready, "w").close()
     VC.update(sv=sv, py=py)
 
 
@@ -226,7 +230,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 8 (voice covers)")
+    print("WORKER VERSION 9 (voice setup fix)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
