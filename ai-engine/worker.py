@@ -170,8 +170,12 @@ class AceStepEngine:
            cwd=VC["sv"])
         prog(80)
         out = os.path.join(work, "cover.mp3")
-        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", first(os.path.join(conv, "*.wav")), "-i", stem_mp3,
-            "-filter_complex", "amix=inputs=2:duration=longest:normalize=0", "-c:a", "libmp3lame", "-q:a", "2", out])
+        conv_wav = first(os.path.join(conv, "*.wav"))
+        if params.get("vocals_only"):  # converted voice alone, no instrumental
+            sh(["ffmpeg", "-y", "-loglevel", "error", "-i", conv_wav, "-c:a", "libmp3lame", "-q:a", "2", out])
+        else:
+            sh(["ffmpeg", "-y", "-loglevel", "error", "-i", conv_wav, "-i", stem_mp3,
+                "-filter_complex", "amix=inputs=2:duration=longest:normalize=0", "-c:a", "libmp3lame", "-q:a", "2", out])
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
@@ -230,7 +234,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 10 (sphn for demucs)")
+    print("WORKER VERSION 11 (vocals only)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
