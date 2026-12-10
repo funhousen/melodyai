@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const api = (...a) => window.melodyApi.api(...a);
 const fmt = (d) => d ? new Date(d).toLocaleString() : "";
-const TABS = ["Overview", "Users", "Songs", "Jobs", "Payments", "Settings"];
+const TABS = ["Overview", "Users", "Songs", "Jobs", "Payments", "Storage", "Settings"];
 let tab = "Overview", isAdmin = false;
 
 const btn = (label, fn, ghost = true) => el("button", {className: "btn" + (ghost ? " ghost" : ""), textContent: label,
@@ -68,11 +68,23 @@ async function payments(body) {
   body.append(table(["User", "Plan", "KES", "Status", "Created", "Reference"], list.map(p => [p.email, p.plan, p.amount_kes, p.status, fmt(p.created_at), p.reference])));
 }
 
+async function storage(body) {
+  const s = await api("/api/admin/storage"), mb = (b) => (b / 1048576).toFixed(1) + " MB";
+  const items = [["Used", mb(s.bytes) + " (" + Math.round(s.bytes / s.limit_bytes * 100) + "% of the 1 GB free plan)"], ["Files", s.files],
+    ["Songs", mb(s.by_kind.songs)], ["Uploaded sources", mb(s.by_kind.sources)], ["Voice recordings", mb(s.by_kind.voices)]];
+  body.append(el("div", {className: "stats"}, ...items.map(([k, v]) => el("div", {className: "card"}, el("div", {className: "note", textContent: k}), el("b", {textContent: v})))),
+    el("div", {className: "row"}, btn("Run cleanup now", async () => {
+      const r = await post("/api/admin/cleanup"); say("Deleted " + r.sources + " old uploads and " + r.songs + " expired free songs."); render();
+    }, false)),
+    el("p", {className: "note", textContent: "Cleanup removes uploaded source files older than 2 days, and free-plan songs older than the retention days in Settings (if set). It also runs automatically every 6 hours while the server is awake."}));
+}
+
 async function settings(body) {
   const c = await api("/api/admin/settings"), inp = {};
   const num = (k, v, step = "1") => (inp[k] = el("input", {type: "number", step, value: v}));
   const form = el("div", {className: "card grid"});
   form.append(el("label", {}, "KES per 1 USD", num("rate", c.rate, "0.01")));
+  form.append(el("label", {}, "Delete free-plan songs after N days (0 keeps them)", num("retention", c.free_retention_days)));
   ["weekly", "monthly"].forEach(p => form.append(el("label", {}, p + " price (USD)", num("price_" + p, c.prices[p], "0.01"))));
   ["free", "weekly", "monthly"].forEach(p => {
     const l = c.limits[p];
@@ -85,7 +97,7 @@ async function settings(body) {
   form.append(el("div", {className: "full"}, btn("Save settings", async () => {
     const limits = {};
     ["free", "weekly", "monthly"].forEach(p => limits[p] = {songs: g(p + "_songs"), window_days: g(p + "_window_days"), max_seconds: g(p + "_max_seconds"), covers: inp[p + "_covers"].checked});
-    await api("/api/admin/settings", {method: "PUT", body: JSON.stringify({rate: g("rate"), prices: {weekly: g("price_weekly"), monthly: g("price_monthly")}, limits})});
+    await api("/api/admin/settings", {method: "PUT", body: JSON.stringify({rate: g("rate"), free_retention_days: g("retention"), prices: {weekly: g("price_weekly"), monthly: g("price_monthly")}, limits})});
     say("Settings saved.");
   }, false)));
   body.append(form);
@@ -94,7 +106,7 @@ async function settings(body) {
 async function render() {
   const body = $("#adminBody"); body.replaceChildren();
   $("#adminTabs").replaceChildren(...TABS.map(t => el("button", {className: "btn" + (t === tab ? "" : " ghost"), textContent: t, onclick: () => { tab = t; render(); }})));
-  try { await ({Overview: overview, Users: users, Songs: songs, Jobs: jobs, Payments: payments, Settings: settings})[tab](body); }
+  try { await ({Overview: overview, Users: users, Songs: songs, Jobs: jobs, Payments: payments, Storage: storage, Settings: settings})[tab](body); }
   catch (e) { body.textContent = e.message; }
 }
 

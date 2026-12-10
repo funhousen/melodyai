@@ -36,6 +36,9 @@ function renderSongs(songs) {
       const p = document.createElement("button"); p.className = "btn"; p.textContent = "Play";
       p.onclick = () => window.loadTrack(s.audio_url, s.title || "Untitled", s.genre + ", " + s.language);
       card.append(p);
+      const m = document.createElement("button"); m.className = "btn ghost"; m.textContent = "Add my instrument";
+      m.onclick = () => openMix(s);
+      card.append(m);
     }
     const d = document.createElement("button"); d.className = "btn ghost"; d.textContent = "Delete";
     d.onclick = async () => {
@@ -124,6 +127,7 @@ async function loadPlan() {
     const use = p.used + " of " + p.limit + " songs used in the last " + p.window_days + " days.";
     $("#planLine").textContent = p.plan === "admin" ? "Plan: Admin. Unlimited songs and covers." : p.plan === "free" ? "Plan: Free. " + use + " Songs up to " + p.max_seconds + " seconds, no covers."
       : "Plan: " + p.plan + ", active until " + new Date(p.expires_at).toLocaleDateString() + ". " + use;
+    if (p.plan === "free" && p.retention_days) $("#planLine").textContent += " Free-plan songs are deleted after " + p.retention_days + " days.";
     $("#freeTermsBox").hidden = p.plan !== "free";
     const adm = p.plan === "admin";  // admins never see pricing
     $("#planBox").querySelectorAll(".grid, p.note").forEach(e => e.hidden = adm || (e.classList.contains("ke") && region !== "KE"));
@@ -179,6 +183,49 @@ async function handlePaymentReturn() {
   } catch (e) { say(e.message); }
 }
 detectRegion();
+
+// ---- Add your own instrument ----
+let mixSong = null, mixBlob = null, mixRec = null, mixChunks = [];
+function openMix(s) {
+  mixSong = s; mixBlob = null; $("#mixFile").value = ""; $("#mixPrev").hidden = true; $("#mixRec").textContent = "Record along with the song";
+  $("#mixTitle").textContent = "Add your instrument to: " + (s.title || "Untitled");
+  $("#mixBox").hidden = false; $("#mixBox").scrollIntoView({block: "nearest"});
+}
+$("#mixCancel").onclick = () => { $("#mixBox").hidden = true; if (mixRec && mixRec.state === "recording") mixRec.stop(); };
+$("#mixRec").onclick = async () => {
+  const player = document.querySelector("#audio");
+  if (mixRec && mixRec.state === "recording") { mixRec.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false}});
+    mixRec = new MediaRecorder(stream); mixChunks = [];
+    mixRec.ondataavailable = (e) => mixChunks.push(e.data);
+    mixRec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop()); player.pause();
+      mixBlob = new Blob(mixChunks, {type: mixRec.mimeType});
+      $("#mixPrev").src = URL.createObjectURL(mixBlob); $("#mixPrev").hidden = false; $("#mixRec").textContent = "Record again";
+    };
+    window.loadTrack(mixSong.audio_url, mixSong.title || "Untitled", "recording along");  // plays the song from the start
+    player.addEventListener("ended", () => { if (mixRec.state === "recording") mixRec.stop(); }, {once: true});
+    mixRec.start(); $("#mixRec").textContent = "Stop recording";
+  } catch { say("Microphone access was blocked. Allow it in your browser settings and try again."); }
+};
+$("#mixGo").onclick = async () => {
+  if (!session) return say("Sign in first.");
+  const file = $("#mixFile").files[0] || mixBlob;
+  if (!file) return say("Upload or record your instrument first.");
+  if (!$("#mixRights").checked) return say("Confirm the recording is yours or you have permission to use it.");
+  const t = file.type || "", ext = t.includes("ogg") ? ".ogg" : t.includes("mp4") ? ".m4a" : ".webm";
+  const fd = new FormData();
+  fd.append("song_id", mixSong.id); fd.append("gain", $("#mixGain").value); fd.append("offset", $("#mixOffset").value || "0"); fd.append("rights", "on");
+  fd.append("file", file, file.name || "instrument" + ext);
+  try {
+    say("Uploading...");
+    const r = await fetch("/api/mixes", {method: "POST", headers: {Authorization: "Bearer " + session.access_token}, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed (" + r.status + ")");
+    $("#mixBox").hidden = true; say("Uploaded. Waiting for the GPU worker..."); poll(d.job_id);
+  } catch (e) { say(e.message); }
+};
 
 // ---- Voice Studio ----
 const PHRASES = ["The quick brown fox jumps over the lazy dog near the river.",

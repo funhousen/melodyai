@@ -113,6 +113,18 @@
 <section class="view" id="library" hidden>
   <h1>My Music Library</h1>
   <div id="songList"><div class="card empty"><p>No saved songs yet. Sign in and create a song.</p></div></div>
+  <div class="card" id="mixBox" hidden>
+    <b id="mixTitle"></b>
+    <p class="note">Add your own instrument on top of this song. Use headphones when recording along, so the song does not leak into the microphone.</p>
+    <div class="grid">
+      <label>Volume of your instrument<select id="mixGain"><option value="0.7">Quieter</option><option value="1" selected>Same</option><option value="1.5">Louder</option></select></label>
+      <label>Start after (seconds)<input id="mixOffset" type="number" min="0" max="60" value="0"></label>
+      <label class="full">Upload a recording<input type="file" id="mixFile" accept="audio/*"></label>
+      <div class="full row"><button class="btn ghost" type="button" id="mixRec">Record along with the song</button><audio id="mixPrev" controls hidden></audio></div>
+      <label class="check full"><input type="checkbox" id="mixRights"> This recording is mine, or I have permission to use it.</label>
+      <div class="full row"><button class="btn" type="button" id="mixGo">Create mix</button><button class="btn ghost" type="button" id="mixCancel">Cancel</button></div>
+    </div>
+  </div>
   <div class="card player">
     <div class="art">♪</div>
     <div class="pmain">

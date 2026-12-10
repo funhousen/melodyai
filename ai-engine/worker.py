@@ -81,6 +81,14 @@ def setup_voice():
     VC.update(sv=sv, py=py, sep=sep_bin)
 
 
+def download(url, path):
+    r = requests.get(url, timeout=180)
+    r.raise_for_status()
+    with open(path, "wb") as f:
+        f.write(r.content)
+    return path
+
+
 def call(path, **kw):
     r = requests.post(API + path, headers=HEAD, timeout=300, **kw)
     r.raise_for_status()
@@ -221,7 +229,25 @@ class AceStepEngine:
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
-    def generate(self, song, params, src_url=None, voice_url=None):
+    def _mix(self, params, src_url, base_url):
+        """Layer the user's instrument recording over a finished song with ffmpeg (no AI model needed)."""
+        if not src_url or not base_url:
+            raise RuntimeError("Mix job is missing its audio files.")
+        work = tempfile.mkdtemp()
+        base = download(base_url, os.path.join(work, "base" + (os.path.splitext(params.get("base_path", ""))[1] or ".mp3")))
+        inst = download(src_url, os.path.join(work, "inst" + (os.path.splitext(params.get("src_path", ""))[1] or ".webm")))
+        ms, gain = int(float(params.get("offset", 0)) * 1000), float(params.get("gain", 1.0))
+        chain = (f"adelay={ms}:all=1," if ms else "") + f"volume={gain}"
+        out = os.path.join(work, "mix.mp3")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", base, "-i", inst, "-filter_complex",
+            f"[1:a]{chain}[i];[0:a][i]amix=inputs=2:duration=first:normalize=0[m]", "-map", "[m]",
+            "-c:a", "libmp3lame", "-q:a", "2", out])
+        with open(out, "rb") as f:
+            return f.read(), ".mp3"
+
+    def generate(self, song, params, src_url=None, voice_url=None, base_url=None):
+        if params.get("task") == "mix":
+            return self._mix(params, src_url, base_url)
         if params.get("task") == "voice_cover":
             return self._voice_cover(params, src_url, voice_url)
         if params.get("task") == "cover":
@@ -263,7 +289,7 @@ class MusicGenEngine:
         self.proc = AutoProcessor.from_pretrained("facebook/musicgen-small")
         self.model = MusicgenForConditionalGeneration.from_pretrained("facebook/musicgen-small").to(self.dev)
 
-    def generate(self, song, params, src_url=None, voice_url=None):
+    def generate(self, song, params, src_url=None, voice_url=None, base_url=None):
         from scipy.io import wavfile
         if song.get("vocal_type") != "Instrumental":
             raise RuntimeError("MusicGen cannot sing. Choose Instrumental or run the ACE-Step engine.")
@@ -276,7 +302,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 13 (fp32 everywhere)")
+    print("WORKER VERSION 14 (instrument mix)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
@@ -298,7 +324,7 @@ def main():
             try:
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
                 engine.progress = lambda n, j=job["id"]: call("/worker/progress", json={"job_id": j, "progress": n})
-                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"))
+                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"))
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
                      files={"file": ("song" + ext, data, MIME[ext])})
                 print("Done", job["id"])

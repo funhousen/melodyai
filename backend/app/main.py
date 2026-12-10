@@ -1,5 +1,5 @@
 """Melody AI API. Serves the frontend and the REST API from one Render service."""
-import hashlib, hmac, json, os, re, uuid
+import asyncio, hashlib, hmac, json, os, re, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,7 +33,7 @@ LIMITS = {  # songs counted over a rolling window; covers count as songs
     "monthly": {"songs": 80, "window_days": 30, "max_seconds": 300, "covers": True},
 }
 LIMITS["admin"] = {"songs": 10**9, "window_days": 7, "max_seconds": 300, "covers": True}
-CFG = {"rate": RATE}  # editable by admins at runtime
+CFG = {"rate": RATE, "free_retention_days": 0}  # editable by admins at runtime
 kes = lambda plan: int(round(PRICES_USD[plan] * CFG["rate"]))
 ADMINS = {x.strip() for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip()}  # user ids, set on Render
 FRONT = Path(__file__).resolve().parents[2] / "frontend"
@@ -281,6 +281,47 @@ async def delete_voice(voice_id: str, uid: str = Depends(user)):
     return {"deleted": True}
 
 
+@app.post("/api/mixes")
+async def create_mix(file: UploadFile = File(...), song_id: str = Form(...), gain: float = Form(1.0),
+                     offset: float = Form(0.0), rights: str = Form(""), uid: str = Depends(user)):
+    """Layer the user's own instrument recording over one of their finished songs."""
+    if rights.lower() not in ("on", "true", "1"):
+        raise HTTPException(422, "Confirm the recording is yours or you have permission to use it.")
+    plan, lim = await check_quota(uid)
+    if not lim["covers"]:
+        raise HTTPException(403, "Adding your own instrument is available on the paid plans.")
+    if not (0.2 <= gain <= 3.0 and 0 <= offset <= 60):
+        raise HTTPException(422, "Volume or start time is out of range.")
+    try:
+        uuid.UUID(song_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid song.")
+    base = await rest("GET", "songs", one=True, params={"id": f"eq.{song_id}", "user_id": f"eq.{uid}"})
+    if not base or base["status"] != "done" or not base.get("audio_path"):
+        raise HTTPException(404, "Song not found or not finished.")
+    allowed = {**SRC_TYPES, **VOICE_TYPES}
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in allowed:
+        raise HTTPException(415, "Use an MP3, WAV, FLAC, M4A, OGG or WEBM recording.")
+    data = await file.read()
+    if not data or len(data) > MAX_SOURCE:
+        raise HTTPException(413, "Recording is empty or larger than 25 MB.")
+    path = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
+    r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
+                        headers=hdr({"Content-Type": allowed[ext], "x-upsert": "true"}))
+    if r.status_code >= 300:
+        raise HTTPException(502, f"Storage error: {r.text[:200]}")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": f"{base.get('title') or 'Untitled'} + my instrument"[:80], "prompt": "Instrument layer",
+        "lyrics": "", "genre": base.get("genre"), "language": base.get("language"), "mood": "", "vocal_type": "Mix",
+        "status": "queued", "owner": "user"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "mix", "status": "queued", "progress": 0,
+        "params": {"task": "mix", "src_path": path, "base_path": base["audio_path"], "gain": gain, "offset": offset,
+                   "rights_confirmed": True}})
+    return {"job_id": job["id"], "song_id": song["id"]}
+
+
 # Features whose AI models are not connected. They answer honestly instead of faking output.
 def _not_connected(msg):
     async def h():
@@ -322,6 +363,7 @@ async def plan_info(uid: str = Depends(user)):
     rows = await used(uid, lim)
     return {"plan": plan, "expires_at": exp, "used": len(rows), "limit": lim["songs"], "window_days": lim["window_days"],
             "max_seconds": lim["max_seconds"], "covers": lim["covers"], "rate": CFG["rate"],
+            "retention_days": CFG["free_retention_days"] if plan == "free" else 0,
             "prices": {p: {"usd": PRICES_USD[p], "kes": kes(p)} for p in PRICES_USD}}
 
 
@@ -469,18 +511,67 @@ async def email_map(ids):
     return {r["id"]: r["email"] for r in rows}
 
 
+async def list_files(prefix=""):
+    """Every object under a storage folder (recursive), with size and creation time."""
+    out = []
+    r = await http.post(f"{SB}/storage/v1/object/list/songs", headers=hdr(), json={"prefix": prefix, "limit": 1000, "offset": 0})
+    for o in (r.json() if r.status_code == 200 else []):
+        full = f"{prefix}/{o['name']}" if prefix else o["name"]
+        if o.get("id") is None:
+            out += await list_files(full)
+        else:
+            out.append({"path": full, "size": (o.get("metadata") or {}).get("size", 0), "created_at": o.get("created_at")})
+    return out
+
+
+async def delete_paths(paths):
+    for i in range(0, len(paths), 100):
+        await http.request("DELETE", f"{SB}/storage/v1/object/songs", headers=hdr(), json={"prefixes": paths[i:i + 100]})
+
+
 async def purge_files(prefix):
-    """Delete every storage object under a folder (recursive)."""
-    async def walk(p):
-        r = await http.post(f"{SB}/storage/v1/object/list/songs", headers=hdr(), json={"prefix": p, "limit": 1000})
-        files = []
-        for o in (r.json() if r.status_code == 200 else []):
-            full = f"{p}/{o['name']}"
-            files += await walk(full) if o.get("id") is None else [full]
-        return files
-    paths = await walk(prefix)
-    if paths:
-        await http.request("DELETE", f"{SB}/storage/v1/object/songs", headers=hdr(), json={"prefixes": paths})
+    await delete_paths([f["path"] for f in await list_files(prefix)])
+
+
+async def run_cleanup():
+    """Delete uploaded source files older than 2 days, and (if enabled) expired free-plan songs."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=2)
+    files = await list_files("")
+    old = [f["path"] for f in files if "/sources/" in f["path"] and f.get("created_at")
+           and datetime.fromisoformat(f["created_at"].replace("Z", "+00:00")) < cutoff]
+    await delete_paths(old)
+    expired, days = 0, CFG.get("free_retention_days", 0)
+    if days > 0:
+        lim = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        songs = await rest("GET", "songs", params={"owner": "eq.platform", "created_at": f"lt.{lim}", "select": "id,audio_path", "limit": 1000})
+        await delete_paths([x["audio_path"] for x in songs if x.get("audio_path")])
+        for i in range(0, len(songs), 50):
+            await rest("DELETE", "songs", params={"id": "in.(" + ",".join(x["id"] for x in songs[i:i + 50]) + ")"})
+        expired = len(songs)
+    return {"sources": len(old), "songs": expired}
+
+
+async def cleanup_loop():
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            await run_cleanup()
+        except Exception:
+            pass
+
+
+@app.get("/api/admin/storage")
+async def admin_storage(_: str = Depends(admin)):
+    files = await list_files("")
+    kinds = {"songs": 0, "sources": 0, "voices": 0}
+    for f in files:
+        kinds["sources" if "/sources/" in f["path"] else "voices" if "/voices/" in f["path"] else "songs"] += f["size"]
+    return {"files": len(files), "bytes": sum(kinds.values()), "by_kind": kinds, "limit_bytes": 10**9}
+
+
+@app.post("/api/admin/cleanup")
+async def admin_cleanup(_: str = Depends(admin)):
+    return await run_cleanup()
 
 
 @app.get("/api/admin/stats")
@@ -608,6 +699,8 @@ async def admin_payments(_: str = Depends(admin)):
 def apply_settings(v):
     if "rate" in v:
         CFG["rate"] = float(v["rate"])
+    if "free_retention_days" in v:
+        CFG["free_retention_days"] = int(v["free_retention_days"])
     for p, usd in (v.get("prices") or {}).items():
         if p in PRICES_USD:
             PRICES_USD[p] = float(usd)
@@ -617,7 +710,7 @@ def apply_settings(v):
 
 
 def current_settings():
-    return {"rate": CFG["rate"], "prices": dict(PRICES_USD), "limits": {p: dict(LIMITS[p]) for p in ("free", "weekly", "monthly")}}
+    return {"rate": CFG["rate"], "free_retention_days": CFG["free_retention_days"], "prices": dict(PRICES_USD), "limits": {p: dict(LIMITS[p]) for p in ("free", "weekly", "monthly")}}
 
 
 @app.get("/api/admin/settings")
@@ -627,6 +720,7 @@ async def admin_get_settings(_: str = Depends(admin)):
 
 class SettingsReq(BaseModel):
     rate: float = Field(ge=50, le=500)
+    free_retention_days: int = Field(0, ge=0, le=3650)
     prices: dict[str, float]
     limits: dict[str, dict]
 
@@ -643,13 +737,18 @@ async def admin_save_settings(s: SettingsReq, _: str = Depends(admin)):
                 and 10 <= int(lim.get("max_seconds", 60)) <= 600):
             raise HTTPException(422, "A limit is out of range.")
         lim["covers"] = bool(lim.get("covers"))
-    value = {"rate": s.rate, "prices": s.prices, "limits": s.limits}
+    value = {"rate": s.rate, "free_retention_days": s.free_retention_days, "prices": s.prices, "limits": s.limits}
     if await rest("GET", "app_settings", one=True, params={"key": "eq.config"}):
         await rest("PATCH", "app_settings", params={"key": "eq.config"}, json={"value": value, "updated_at": now()})
     else:
         await rest("POST", "app_settings", json={"key": "config", "value": value})
     apply_settings(value)
     return current_settings()
+
+
+@app.on_event("startup")
+async def start_cleanup():
+    asyncio.create_task(cleanup_loop())
 
 
 @app.on_event("startup")
@@ -681,7 +780,8 @@ async def claim():
     src = (got.get("params") or {}).get("src_path")
     vp = (got.get("params") or {}).get("voice_path")
     return {"job": got, "song": song, "src_url": await sign(src) if src else None,
-            "voice_url": await sign(vp) if vp else None}
+            "voice_url": await sign(vp) if vp else None,
+            "base_url": await sign((got.get("params") or {}).get("base_path")) if (got.get("params") or {}).get("base_path") else None}
 
 
 class Progress(BaseModel):
@@ -717,6 +817,9 @@ async def complete(job_id: str = Form(...), model_name: str = Form(""), file: Up
     if r.status_code >= 300:
         raise HTTPException(502, f"Storage error: {r.text[:200]}")
     await rest("PATCH", "songs", params={"id": f"eq.{song['id']}"}, json={"status": "done", "audio_path": path})
+    src = (job.get("params") or {}).get("src_path")
+    if src:  # the upload is no longer needed once the result exists: save storage
+        await http.delete(f"{SB}/storage/v1/object/songs/{src}", headers=hdr())
     await rest("PATCH", "generation_jobs", params={"id": f"eq.{job_id}"},
                json={"status": "done", "progress": 100, "model_name": model_name, "updated_at": now()})
     return {"ok": True}
