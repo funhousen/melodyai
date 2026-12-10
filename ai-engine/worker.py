@@ -95,6 +95,52 @@ def call(path, **kw):
     return r.json()
 
 
+_lw = {}
+
+
+def write_lyrics(song, params):
+    """Open-source lyrics writer (Qwen2.5 Instruct). Uses the second GPU when there is one, so it never competes with ACE-Step."""
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    def load(dtype):
+        two = torch.cuda.device_count() > 1
+        name = os.environ.get("LYRICS_MODEL") or ("Qwen/Qwen2.5-3B-Instruct" if two else "Qwen/Qwen2.5-1.5B-Instruct")
+        _lw["dev"] = "cuda:1" if two else "cuda:0"
+        _lw["tok"] = AutoTokenizer.from_pretrained(name)
+        _lw["model"] = AutoModelForCausalLM.from_pretrained(name, torch_dtype=dtype).to(_lw["dev"])
+        _lw["dtype"] = dtype
+
+    if "model" not in _lw:
+        load(torch.float16)
+    lang = song.get("language") or "English"
+    lines = max(8, min(60, int(params.get("duration") or 180) // 5))
+    msg = [{"role": "system", "content": "You are a professional songwriter. Reply with the lyrics only: no title and no explanations."},
+           {"role": "user", "content": f"Write original {lang} song lyrics, {song.get('mood') or 'uplifting'} mood, "
+            f"{song.get('genre') or 'pop'} style, about: {(song.get('prompt') or 'life').strip()}. About {lines} lines in total. "
+            "Label sections with [verse], [chorus] and [bridge] on their own lines. Keep lines short and easy to sing. "
+            "Do not copy any existing song."}]
+
+    def run():
+        enc = _lw["tok"].apply_chat_template(msg, add_generation_prompt=True, return_tensors="pt", return_dict=True)
+        ids = enc["input_ids"].to(_lw["dev"])
+        out = _lw["model"].generate(ids, max_new_tokens=min(900, lines * 22), do_sample=True, temperature=0.8, top_p=0.9)
+        return _lw["tok"].decode(out[0][ids.shape[1]:], skip_special_tokens=True).strip()
+
+    try:
+        text = run()
+    except RuntimeError:  # float16 can overflow on T4: retry once in float32
+        if _lw.get("dtype") == torch.float32:
+            raise
+        _lw.clear()
+        load(torch.float32)
+        text = run()
+    text = text.replace("```", "").strip()
+    if "[" not in text:
+        text = "[verse]\n" + text
+    return text[:3900]
+
+
 class AceStepEngine:
     """Songs with sung vocals, up to 10 minutes. ACE-Step 1.5 (MIT licence), turbo model + 0.6B planner LM."""
     name = "ace-step-1.5-turbo"
@@ -260,8 +306,8 @@ class AceStepEngine:
                  (song.get("prompt") or "").strip()]
         caption = ", ".join(p for p in parts if p)[:500]
         lyrics = "[Instrumental]" if instrumental else (song.get("lyrics") or "").strip()
-        if not instrumental and not lyrics and not self.lm_ok:
-            raise RuntimeError("The lyrics model is not available on this worker. Paste your own lyrics and try again.")
+        if not instrumental and not lyrics and not self.lm_ok:  # ACE-Step's planner LM is off: use the lyrics writer
+            lyrics = write_lyrics(song, params)
         if not instrumental and not lyrics:  # no lyrics supplied: let the planner LM write them
             try:
                 s = create_sample(self.llm, query=song.get("prompt") or caption, instrumental=False,
@@ -302,7 +348,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 14 (instrument mix)")
+    print("WORKER VERSION 15 (lyrics writer)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
@@ -322,6 +368,10 @@ def main():
             job, song = got["job"], got["song"]
             print("Job", job["id"], song["title"])
             try:
+                if (job.get("params") or {}).get("task") == "lyrics":  # Lyrics Studio request: no music needed
+                    call("/worker/lyrics", json={"job_id": job["id"], "lyrics": write_lyrics(song, job.get("params") or {})})
+                    print("Done", job["id"])
+                    continue
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
                 engine.progress = lambda n, j=job["id"]: call("/worker/progress", json={"job_id": j, "progress": n})
                 data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"))

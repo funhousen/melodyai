@@ -50,7 +50,11 @@ function renderSongs(songs) {
 }
 
 async function loadSongs() {
-  try { renderSongs(await api("/api/songs")); } catch (e) { say(e.message); }
+  try {
+    const all = await api("/api/songs");
+    renderSongs(all.filter(s => s.vocal_type !== "Lyrics"));
+    renderLyricsList(all.filter(s => s.vocal_type === "Lyrics" && s.status === "done"));
+  } catch (e) { say(e.message); }
 }
 
 async function poll(id) {
@@ -183,6 +187,41 @@ async function handlePaymentReturn() {
   } catch (e) { say(e.message); }
 }
 detectRegion();
+
+// ---- Lyrics Studio ----
+function renderLyricsList(list) {
+  const box = $("#lyricsList"); box.replaceChildren();
+  for (const s of list) {
+    const card = document.createElement("div"); card.className = "card row";
+    const t = document.createElement("b"); t.style.flex = "1"; t.textContent = s.title;
+    const o = document.createElement("button"); o.className = "btn ghost"; o.textContent = "Open";
+    o.onclick = () => { $("#lyricsOut").value = s.lyrics || ""; window.scrollTo({top: 0}); };
+    const d = document.createElement("button"); d.className = "btn ghost"; d.textContent = "Delete";
+    d.onclick = async () => { if (!confirm("Delete these lyrics?")) return; try { await api("/api/songs/" + s.id, {method: "DELETE"}); loadSongs(); } catch (e) { say(e.message); } };
+    card.append(t, o, d); box.append(card);
+  }
+}
+$("#lyricsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!session) { say("Sign in first."); location.hash = "#account"; return; }
+  const body = {prompt: $("#lyTopic").value.trim(), genre: $("#lyGenre").value, mood: $("#lyMood").value, language: $("#lyLang").value, duration: +$("#lyLen").value};
+  if (body.prompt.length < 3) return say("Tell me what the song is about.");
+  try {
+    const r = await api("/api/lyrics/generate", {method: "POST", body: JSON.stringify(body)});
+    for (;;) {
+      await sleep(3000);
+      const j = await api("/api/jobs/" + r.job_id);
+      if (j.status === "done") { $("#lyricsOut").value = (await api("/api/songs/" + r.song_id)).lyrics || ""; say("Lyrics ready. Edit them, then use them in Create Song."); loadSongs(); return; }
+      if (j.status === "failed") return say("Writing lyrics failed: " + (j.error_message || "unknown error"));
+      say(j.status === "running" ? "Writing lyrics..." : "Queued. Waiting for the GPU worker. If none is running, start the Kaggle notebook.");
+    }
+  } catch (err) { say(err.message); }
+});
+$("#lyUse").onclick = () => {
+  const text = $("#lyricsOut").value.trim();
+  if (!text) return say("Write or paste some lyrics first.");
+  document.querySelector('#songForm [name=lyrics]').value = text; location.hash = "#create";
+};
 
 // ---- Add your own instrument ----
 let mixSong = null, mixBlob = null, mixRec = null, mixChunks = [];

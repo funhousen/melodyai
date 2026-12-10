@@ -43,7 +43,6 @@ $("#coverForm").addEventListener("submit", (e) => {
   if (!$("#rights").checked) return say("Confirm you have the rights to this audio before continuing.");
   window.melody.cover(new FormData(e.target));
 });
-$("#lyricsForm").addEventListener("submit", (e) => { e.preventDefault(); needBackend("Lyrics generation"); });
 $("#artForm").addEventListener("submit", (e) => { e.preventDefault(); needBackend("Artwork generation"); });
 
 // Player

@@ -93,11 +93,16 @@
 <section class="view" id="lyrics" hidden>
   <h1>Lyrics Studio</h1>
   <form class="card grid" id="lyricsForm">
-    <label class="full">What is the song about?<textarea rows="2" placeholder="Gratitude after a long season"></textarea></label>
-    <label>Language<select><option>English</option><option>Swahili</option><option>English and Swahili</option></select></label>
-    <div class="full row"><button class="btn" type="submit">Write lyrics</button><span class="note">Needs an open-source language model (Phase 6).</span></div>
-    <label class="full">Your lyrics<textarea rows="10" placeholder="Paste or write lyrics here. Saving needs an account."></textarea></label>
+    <label class="full">What is the song about?<textarea id="lyTopic" rows="2" maxlength="300" placeholder="Gratitude after a long season"></textarea></label>
+    <label>Genre<select id="lyGenre"><option>Afrobeat</option><option>Gospel</option><option>Bongo Flava</option><option>Amapiano</option><option>Hip-hop</option><option>R&amp;B</option><option>Reggae</option><option>Pop</option><option>Dancehall</option><option>Electronic</option></select></label>
+    <label>Mood<select id="lyMood"><option>Uplifting</option><option>Romantic</option><option>Chill</option><option>Energetic</option><option>Sad</option><option>Reflective</option></select></label>
+    <label>Language<select id="lyLang"><option>English</option><option>Swahili</option><option>English and Swahili</option></select></label>
+    <label>Length<select id="lyLen"><option value="60">Short (about 1 minute)</option><option value="180" selected>Full song (about 3 minutes)</option></select></label>
+    <div class="full row"><button class="btn" type="submit">Write lyrics</button><span class="note">Written by an open-source model on the GPU worker. Swahili may need your edits.</span></div>
+    <label class="full">Lyrics (you can edit them)<textarea id="lyricsOut" rows="12"></textarea></label>
+    <div class="full row"><button class="btn ghost" type="button" id="lyUse">Use in Create Song</button></div>
   </form>
+  <div id="lyricsList"></div>
 </section>
 
 <section class="view" id="art" hidden>

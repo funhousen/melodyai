@@ -88,7 +88,7 @@ async def current_plan(uid):
 async def used(uid, lim):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=lim["window_days"])).isoformat()
     return await rest("GET", "songs", params={"user_id": f"eq.{uid}", "created_at": f"gte.{cutoff}",
-                                              "status": "neq.failed", "select": "id,created_at", "order": "created_at.asc"})
+                                              "status": "neq.failed", "vocal_type": "neq.Lyrics", "select": "id,created_at", "order": "created_at.asc"})
 
 
 async def check_quota(uid):
@@ -322,6 +322,30 @@ async def create_mix(file: UploadFile = File(...), song_id: str = Form(...), gai
     return {"job_id": job["id"], "song_id": song["id"]}
 
 
+class LyricsReq(BaseModel):
+    prompt: str = Field(min_length=3, max_length=300)
+    genre: str = Field("Pop", max_length=40)
+    mood: str = Field("Uplifting", max_length=40)
+    language: str = Field("English", max_length=40)
+    duration: int = Field(180, ge=30, le=300)
+
+
+@app.post("/api/lyrics/generate")
+async def lyrics_generate(req: LyricsReq, uid: str = Depends(user)):
+    """Queue a lyrics-writing job. Lyric sheets do not count toward the song quota but are capped per day."""
+    if uid not in ADMINS:
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        if await count("songs", params={"user_id": f"eq.{uid}", "vocal_type": "eq.Lyrics", "created_at": f"gte.{day}"}) >= 10:
+            raise HTTPException(429, "Daily limit reached: 10 lyric sheets per day.")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": ("Lyrics: " + req.prompt)[:80], "prompt": req.prompt, "lyrics": "", "genre": req.genre,
+        "language": req.language, "mood": req.mood, "vocal_type": "Lyrics", "status": "queued", "owner": "user"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "lyrics", "status": "queued", "progress": 0,
+        "params": {"task": "lyrics", "duration": req.duration}})
+    return {"job_id": job["id"], "song_id": song["id"]}
+
+
 # Features whose AI models are not connected. They answer honestly instead of faking output.
 def _not_connected(msg):
     async def h():
@@ -329,7 +353,6 @@ def _not_connected(msg):
     return h
 
 for path, msg in {
-    "/api/lyrics/generate": "Lyrics generation is not connected: no language model is set up.",
     "/api/artwork/generate": "Artwork generation is not connected: no image model is set up.",
 }.items():
     app.add_api_route(path, _not_connected(msg), methods=["POST"])
@@ -822,6 +845,20 @@ async def complete(job_id: str = Form(...), model_name: str = Form(""), file: Up
         await http.delete(f"{SB}/storage/v1/object/songs/{src}", headers=hdr())
     await rest("PATCH", "generation_jobs", params={"id": f"eq.{job_id}"},
                json={"status": "done", "progress": 100, "model_name": model_name, "updated_at": now()})
+    return {"ok": True}
+
+
+class LyricsDone(BaseModel):
+    job_id: str
+    lyrics: str = Field(max_length=6000)
+
+
+@app.post("/worker/lyrics", dependencies=[Depends(worker)])
+async def worker_lyrics(p: LyricsDone):
+    job = await rest("PATCH", "generation_jobs", one=True, params={"id": f"eq.{p.job_id}"},
+                     json={"status": "done", "progress": 100, "model_name": "lyrics-writer", "updated_at": now()})
+    if job:
+        await rest("PATCH", "songs", params={"id": f"eq.{job['song_id']}"}, json={"status": "done", "lyrics": p.lyrics})
     return {"ok": True}
 
 
