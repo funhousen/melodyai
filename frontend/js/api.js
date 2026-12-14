@@ -32,13 +32,23 @@ function renderSongs(songs) {
     const m = document.createElement("div"); m.className = "note";
     m.textContent = [s.genre, s.language, s.vocal_type].filter(Boolean).join(", ") + " | " + s.status + (s.error_message ? ": " + s.error_message : "");
     t.append(b, m); card.append(t);
-    if (s.audio_url) {
+    if (s.audio_url && s.vocal_type === "Video") {
+      const vid = document.createElement("video"); vid.controls = true; vid.src = s.audio_url; vid.hidden = true;
+      vid.style.cssText = "width:100%;flex-basis:100%;border-radius:10px";
+      const w = document.createElement("button"); w.className = "btn"; w.textContent = "Watch";
+      w.onclick = () => { vid.hidden = !vid.hidden; if (vid.hidden) vid.pause(); else vid.play(); };
+      const dl = document.createElement("a"); dl.className = "btn ghost"; dl.textContent = "Download"; dl.href = s.audio_url; dl.download = (s.title || "video") + ".mp4";
+      card.append(w, dl, vid);
+    } else if (s.audio_url) {
       const p = document.createElement("button"); p.className = "btn"; p.textContent = "Play";
       p.onclick = () => window.loadTrack(s.audio_url, s.title || "Untitled", s.genre + ", " + s.language);
       card.append(p);
       const m = document.createElement("button"); m.className = "btn ghost"; m.textContent = "Add my instrument";
       m.onclick = () => openMix(s);
       card.append(m);
+      const v = document.createElement("button"); v.className = "btn ghost"; v.textContent = "Make lyric video";
+      v.onclick = () => openVideo(s);
+      card.append(v);
     }
     const d = document.createElement("button"); d.className = "btn ghost"; d.textContent = "Delete";
     d.onclick = async () => {
@@ -187,6 +197,21 @@ async function handlePaymentReturn() {
   } catch (e) { say(e.message); }
 }
 detectRegion();
+
+// ---- Lyric video ----
+let vidSong = null;
+function openVideo(s) {
+  vidSong = s; $("#vidTitle").textContent = "Lyric video for: " + (s.title || "Untitled"); $("#vidLyrics").value = s.lyrics || "";
+  $("#vidBox").hidden = false; $("#vidBox").scrollIntoView({block: "nearest"});
+}
+$("#vidCancel").onclick = () => { $("#vidBox").hidden = true; };
+$("#vidGo").onclick = async () => {
+  if (!session) return say("Sign in first.");
+  try {
+    const r = await api("/api/videos", {method: "POST", body: JSON.stringify({song_id: vidSong.id, lyrics: $("#vidLyrics").value, lyrics_start: +$("#vidStart").value || 0})});
+    $("#vidBox").hidden = true; say("Queued. Waiting for the GPU worker..."); poll(r.job_id);
+  } catch (e) { say(e.message); }
+};
 
 // ---- Lyrics Studio ----
 function renderLyricsList(list) {

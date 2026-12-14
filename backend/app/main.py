@@ -14,7 +14,7 @@ ANON = os.environ.get("SUPABASE_ANON_KEY", "")
 WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
 STALE_SECONDS = 900          # a running job with no progress for 15 min is requeued
 MAX_AUDIO = 60 * 1024 * 1024
-CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
+CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".mp4": "video/mp4"}
 SRC_TYPES = {**CTYPES, ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
 MAX_SOURCE = 25 * 1024 * 1024
 VOICE_TYPES = {".webm": "audio/webm", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".mp3": "audio/mpeg"}
@@ -88,7 +88,7 @@ async def current_plan(uid):
 async def used(uid, lim):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=lim["window_days"])).isoformat()
     return await rest("GET", "songs", params={"user_id": f"eq.{uid}", "created_at": f"gte.{cutoff}",
-                                              "status": "neq.failed", "vocal_type": "neq.Lyrics", "select": "id,created_at", "order": "created_at.asc"})
+                                              "status": "neq.failed", "vocal_type": "not.in.(Lyrics,Video)", "select": "id,created_at", "order": "created_at.asc"})
 
 
 async def check_quota(uid):
@@ -319,6 +319,39 @@ async def create_mix(file: UploadFile = File(...), song_id: str = Form(...), gai
         "user_id": uid, "song_id": song["id"], "job_type": "mix", "status": "queued", "progress": 0,
         "params": {"task": "mix", "src_path": path, "base_path": base["audio_path"], "gain": gain, "offset": offset,
                    "rights_confirmed": True}})
+    return {"job_id": job["id"], "song_id": song["id"]}
+
+
+class VideoReq(BaseModel):
+    song_id: str
+    lyrics: str = Field("", max_length=4000)
+    lyrics_start: float = Field(8, ge=0, le=120)
+
+
+@app.post("/api/videos")
+async def create_video(req: VideoReq, uid: str = Depends(user)):
+    """Queue a lyric + waveform video for one of the user's finished songs. Paid/admin feature; not counted as a song."""
+    plan, _ = await current_plan(uid)
+    if not LIMITS[plan]["covers"]:
+        raise HTTPException(403, "Lyric videos are available on the paid plans.")
+    try:
+        uuid.UUID(req.song_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid song.")
+    base = await rest("GET", "songs", one=True, params={"id": f"eq.{req.song_id}", "user_id": f"eq.{uid}"})
+    if not base or base["status"] != "done" or not base.get("audio_path") or base.get("vocal_type") in ("Lyrics", "Video"):
+        raise HTTPException(404, "Song not found or not finished.")
+    if uid not in ADMINS:
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        if await count("songs", params={"user_id": f"eq.{uid}", "vocal_type": "eq.Video", "created_at": f"gte.{day}"}) >= 5:
+            raise HTTPException(429, "Daily limit reached: 5 videos per day.")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": f"{base.get('title') or 'Untitled'} (video)"[:80], "prompt": "Lyric video",
+        "lyrics": req.lyrics, "genre": base.get("genre"), "language": base.get("language"), "mood": "",
+        "vocal_type": "Video", "status": "queued", "owner": "user"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "video", "status": "queued", "progress": 0,
+        "params": {"task": "video", "base_path": base["audio_path"], "lyrics_start": req.lyrics_start}})
     return {"job_id": job["id"], "song_id": song["id"]}
 
 

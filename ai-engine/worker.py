@@ -9,7 +9,7 @@ HEAD = {"X-Worker-Token": os.environ["WORKER_TOKEN"]}
 ENGINE = os.environ.get("MELODY_ENGINE", "acestep")
 ACE_ROOT = os.environ.get("ACESTEP_ROOT", "/content/ACE-Step-1.5")
 LANG = {"English": "en", "Swahili": "sw", "English and Swahili": "unknown"}  # sw quality is untested
-MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
+MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".mp4": "video/mp4"}
 
 
 VC_ROOT = os.environ.get("MELODY_VC_ROOT", "/tmp/melody-vc")  # /tmp has more room than /kaggle/working
@@ -275,6 +275,18 @@ class AceStepEngine:
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
+    def _video(self, song, params, base_url):
+        """Lyric + waveform video with ffmpeg (no AI model). Lyric timing is estimated."""
+        from lyric_video import make_video
+        if not base_url:
+            raise RuntimeError("Video job is missing its audio file.")
+        work = tempfile.mkdtemp()
+        audio = download(base_url, os.path.join(work, "song" + (os.path.splitext(params.get("base_path", ""))[1] or ".mp3")))
+        out = make_video(audio, song.get("title") or "Untitled", song.get("lyrics") or "", params.get("lyrics_start", 8),
+                         os.path.join(work, "video.mp4"))
+        with open(out, "rb") as f:
+            return f.read(), ".mp4"
+
     def _mix(self, params, src_url, base_url):
         """Layer the user's instrument recording over a finished song with ffmpeg (no AI model needed)."""
         if not src_url or not base_url:
@@ -292,6 +304,8 @@ class AceStepEngine:
             return f.read(), ".mp3"
 
     def generate(self, song, params, src_url=None, voice_url=None, base_url=None):
+        if params.get("task") == "video":
+            return self._video(song, params, base_url)
         if params.get("task") == "mix":
             return self._mix(params, src_url, base_url)
         if params.get("task") == "voice_cover":
@@ -348,7 +362,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 15 (lyrics writer)")
+    print("WORKER VERSION 16 (lyric video)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
