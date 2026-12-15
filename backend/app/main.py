@@ -1,5 +1,5 @@
 """Melody AI API. Serves the frontend and the REST API from one Render service."""
-import asyncio, hashlib, hmac, json, os, re, uuid
+import asyncio, hashlib, hmac, json, os, re, time, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -100,9 +100,14 @@ async def check_quota(uid):
     return plan, lim
 
 
-async def worker(x_worker_token: str = Header("")):
+WORKERS = {}  # worker name -> last time it called the server (in memory)
+WORKER_ONLINE_SECONDS = 900
+
+
+async def worker(x_worker_token: str = Header(""), x_worker_name: str = Header("worker")):
     if not WORKER_TOKEN or not hmac.compare_digest(x_worker_token, WORKER_TOKEN):
         raise HTTPException(403, "Invalid worker token.")
+    WORKERS[re.sub(r"[^\w.-]", "", x_worker_name)[:30] or "worker"] = time.time()
 
 
 async def sign(path):
@@ -860,6 +865,28 @@ async def load_settings():
         apply_settings((row or {}).get("value") or {})
     except Exception:
         pass  # table not created yet: defaults stay
+
+
+_status = {"t": 0.0, "queue": 0}
+
+
+@app.get("/api/status")
+async def status():
+    """Public: is any GPU worker connected, and how many requests are waiting."""
+    if time.time() - _status["t"] > 10:
+        try:
+            _status["queue"] = await count("generation_jobs", params={"status": "eq.queued"})
+        except Exception:
+            _status["queue"] = 0
+        _status["t"] = time.time()
+    online = any(time.time() - t < WORKER_ONLINE_SECONDS for t in WORKERS.values())
+    return {"worker_online": online, "queue": _status["queue"]}
+
+
+@app.get("/api/admin/workers")
+async def admin_workers(_: str = Depends(admin)):
+    t = time.time()
+    return [{"name": n, "seconds_ago": int(t - seen), "online": t - seen < WORKER_ONLINE_SECONDS} for n, seen in sorted(WORKERS.items())]
 
 
 # ---- Worker endpoints (called by the Colab/Kaggle GPU worker with X-Worker-Token) ----

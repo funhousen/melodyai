@@ -5,7 +5,7 @@ import requests
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 API = os.environ["MELODY_API"].rstrip("/")
-HEAD = {"X-Worker-Token": os.environ["WORKER_TOKEN"]}
+HEAD = {"X-Worker-Token": os.environ["WORKER_TOKEN"], "X-Worker-Name": os.environ.get("WORKER_NAME", "worker")}
 ENGINE = os.environ.get("MELODY_ENGINE", "acestep")
 ACE_ROOT = os.environ.get("ACESTEP_ROOT", "/content/ACE-Step-1.5")
 LANG = {"English": "en", "Swahili": "sw", "English and Swahili": "unknown"}  # sw quality is untested
@@ -434,7 +434,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 17 (talking photo)")
+    print("WORKER VERSION 18 (named workers)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs

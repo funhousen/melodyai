@@ -386,5 +386,13 @@ $("#vsave").onclick = async () => {
     say("Voice saved. Choose it in AI Cover Studio."); vblob = null; $("#vprev").hidden = true; $("#vconsent").checked = false; loadVoices();
   } catch (e) { say(e.message); }
 };
+async function checkWorker() {
+  try {
+    const s = await (await fetch("/api/status")).json(), n = $("#workerNote");
+    n.hidden = s.worker_online;
+    if (!s.worker_online) n.textContent = "The AI worker is offline right now" + (s.queue ? " (" + s.queue + " request" + (s.queue === 1 ? "" : "s") + " waiting)" : "") + ". New requests will wait in the queue and finish when it is back.";
+  } catch {}
+}
+checkWorker(); setInterval(checkWorker, 60000);
 init();
 })();

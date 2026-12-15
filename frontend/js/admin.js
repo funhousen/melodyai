@@ -23,6 +23,10 @@ async function overview(body) {
     ["Revenue (KES)", s.revenue_kes.toLocaleString()], ["Jobs waiting or running", s.queue]];
   body.append(el("div", {className: "stats"}, ...items.map(([k, v]) =>
     el("div", {className: "card"}, el("div", {className: "note", textContent: k}), el("b", {className: "big", textContent: v})))));
+  const w = await api("/api/admin/workers");
+  body.append(el("div", {className: "card"}, el("b", {textContent: "GPU workers"}), el("p", {className: "note", textContent: w.length
+    ? w.map(x => x.name + ": " + (x.online ? "online" : "offline") + " (last seen " + x.seconds_ago + "s ago)").join("   |   ")
+    : "No worker has connected since the server last started."})));
 }
 
 async function users(body) {
