@@ -49,6 +49,9 @@ function renderSongs(songs) {
       const v = document.createElement("button"); v.className = "btn ghost"; v.textContent = "Make lyric video";
       v.onclick = () => openVideo(s);
       card.append(v);
+      const tk = document.createElement("button"); tk.className = "btn ghost"; tk.textContent = "Talking photo";
+      tk.onclick = () => openTalk(s);
+      card.append(tk);
     }
     const d = document.createElement("button"); d.className = "btn ghost"; d.textContent = "Delete";
     d.onclick = async () => {
@@ -197,6 +200,44 @@ async function handlePaymentReturn() {
   } catch (e) { say(e.message); }
 }
 detectRegion();
+
+// ---- Talking photo (own face only) ----
+let talkSong = null, talkSelfie = null, talkStream = null;
+const stopCam = () => { if (talkStream) { talkStream.getTracks().forEach(t => t.stop()); talkStream = null; } $("#talkVideo").hidden = true; $("#talkSnap").hidden = true; };
+function openTalk(s) {
+  talkSong = s; talkSelfie = null; $("#talkPhoto").value = ""; $("#talkPrev").hidden = true; $("#talkConsent").checked = false;
+  $("#talkTitle").textContent = "Talking photo for: " + (s.title || "Untitled");
+  $("#talkBox").hidden = false; $("#talkBox").scrollIntoView({block: "nearest"});
+}
+$("#talkCancel").onclick = () => { stopCam(); $("#talkBox").hidden = true; };
+$("#talkCam").onclick = async () => {
+  try {
+    talkStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user"}});
+    $("#talkVideo").srcObject = talkStream; $("#talkVideo").hidden = false; $("#talkSnap").hidden = false;
+  } catch { say("Camera access was blocked. Allow it in your browser settings and try again."); }
+};
+$("#talkSnap").onclick = () => {
+  const v = $("#talkVideo"), c = document.createElement("canvas");
+  c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
+  c.toBlob((b) => { talkSelfie = b; $("#talkPrev").src = URL.createObjectURL(b); $("#talkPrev").hidden = false; stopCam(); }, "image/jpeg", 0.92);
+};
+$("#talkGo").onclick = async () => {
+  if (!session) return say("Sign in first.");
+  const photo = $("#talkPhoto").files[0];
+  if (!photo) return say("Choose a clear photo of your own face.");
+  if (!talkSelfie) return say("Take a live selfie with the camera.");
+  if (!$("#talkConsent").checked) return say("Confirm this is your own face.");
+  const fd = new FormData();
+  fd.append("photo", photo, photo.name); fd.append("selfie", talkSelfie, "selfie.jpg"); fd.append("song_id", talkSong.id);
+  fd.append("clip_start", $("#talkStart").value || "0"); fd.append("consent", "on");
+  try {
+    say("Uploading...");
+    const r = await fetch("/api/talking", {method: "POST", headers: {Authorization: "Bearer " + session.access_token}, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed (" + r.status + ")");
+    $("#talkBox").hidden = true; say("Uploaded. Waiting for the GPU worker..."); poll(d.job_id);
+  } catch (e) { say(e.message); }
+};
 
 // ---- Lyric video ----
 let vidSong = null;

@@ -89,6 +89,33 @@ def download(url, path):
     return path
 
 
+TALK = {}  # filled by setup_talk()
+FACE_MIN = float(os.environ.get("FACE_MATCH_MIN", "0.40"))  # cosine similarity needed between photo and live selfie
+
+
+def setup_talk():
+    """SadTalker (Apache-2.0 per its readme) + insightface face check, each in its own Python 3.10 env under /tmp."""
+    root = os.path.join(VC_ROOT, "talk")
+    os.makedirs(root, exist_ok=True)
+    sad, venv, face = os.path.join(root, "SadTalker"), os.path.join(root, "venv"), os.path.join(root, "venv-face")
+    py, fpy, ready = os.path.join(venv, "bin", "python"), os.path.join(face, "bin", "python"), os.path.join(root, ".ready")
+    if not os.path.exists(ready):
+        if not os.path.isdir(sad):
+            sh(["git", "clone", "--depth", "1", "https://github.com/OpenTalker/SadTalker.git", sad])
+        if not os.path.exists(py):
+            sh([UV, "venv", venv, "--python", "3.10"])
+        sh([UV, "pip", "install", "--python", py, "pip"])
+        sh([py, "-m", "pip", "install", "-q", "torch==2.1.2", "torchvision==0.16.2", "torchaudio==2.1.2",
+            "--index-url", "https://download.pytorch.org/whl/cu118"])
+        sh([py, "-m", "pip", "install", "-q", "-r", os.path.join(sad, "requirements.txt")])
+        sh(["bash", "scripts/download_models.sh"], cwd=sad)  # checkpoints and GFPGAN weights, several GB
+        if not os.path.exists(fpy):
+            sh([UV, "venv", face, "--python", "3.10"])
+        sh([UV, "pip", "install", "--python", fpy, "insightface", "onnxruntime", "opencv-python-headless", "numpy<2"])
+        open(ready, "w").close()
+    TALK.update(sad=sad, py=py, fpy=fpy)
+
+
 def call(path, **kw):
     r = requests.post(API + path, headers=HEAD, timeout=300, **kw)
     r.raise_for_status()
@@ -275,6 +302,49 @@ class AceStepEngine:
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
+    def _talk(self, song, params, src_url, selfie_url, base_url):
+        """Own-face talking photo: check the photo matches a live selfie, animate with SadTalker, mark as AI generated."""
+        import json as _json
+        if not TALK:
+            raise RuntimeError("Talking photo is not set up on this worker (start it with MELODY_TALK=1 and check the log).")
+        if not (src_url and selfie_url and base_url):
+            raise RuntimeError("Talking photo job is missing its files.")
+        prog = getattr(self, "progress", lambda n: None)
+        work = tempfile.mkdtemp()
+        photo = download(src_url, os.path.join(work, "photo" + (os.path.splitext(params.get("src_path", ""))[1] or ".jpg")))
+        selfie = download(selfie_url, os.path.join(work, "selfie" + (os.path.splitext(params.get("selfie_path", ""))[1] or ".jpg")))
+        song_audio = download(base_url, os.path.join(work, "song" + (os.path.splitext(params.get("base_path", ""))[1] or ".mp3")))
+        # 1. safety: exactly one face, same person as the live selfie, not a child
+        res = subprocess.run([TALK["fpy"], os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_match.py"), photo, selfie],
+                             capture_output=True, text=True)
+        try:
+            check = _json.loads(res.stdout.strip().splitlines()[-1])
+        except Exception:
+            raise RuntimeError("The face check failed to run: " + (res.stderr or res.stdout)[-200:])
+        if "error" in check:
+            raise RuntimeError(check["error"])
+        if check["similarity"] < FACE_MIN:
+            raise RuntimeError("The photo does not match the live selfie. Only your own face can be used.")
+        if check["age"] < 18:
+            raise RuntimeError("Photos of people who look under 18 are not allowed.")
+        prog(20)
+        # 2. up to 30 seconds of the song, from the chosen start
+        wav = os.path.join(work, "audio.wav")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(float(params.get("clip_start", 0))), "-t", "30", "-i", song_audio,
+            "-ac", "1", "-ar", "16000", wav])
+        # 3. animate
+        out_dir = os.path.join(work, "out")
+        sh([TALK["py"], "inference.py", "--driven_audio", wav, "--source_image", photo, "--result_dir", out_dir,
+            "--enhancer", "gfpgan", "--batch_size", "2"], cwd=TALK["sad"])
+        prog(85)
+        raw = first(os.path.join(out_dir, "**", "*.mp4"))
+        final = os.path.join(work, "talking.mp4")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-vf",
+            "drawtext=text='AI generated':fontcolor=white:fontsize=h/28:x=w-tw-16:y=16:box=1:boxcolor=black@0.45:boxborderw=8",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", final])
+        with open(final, "rb") as f:
+            return f.read(), ".mp4"
+
     def _video(self, song, params, base_url):
         """Lyric + waveform video with ffmpeg (no AI model). Lyric timing is estimated."""
         from lyric_video import make_video
@@ -303,7 +373,9 @@ class AceStepEngine:
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
-    def generate(self, song, params, src_url=None, voice_url=None, base_url=None):
+    def generate(self, song, params, src_url=None, voice_url=None, base_url=None, selfie_url=None):
+        if params.get("task") == "talk":
+            return self._talk(song, params, src_url, selfie_url, base_url)
         if params.get("task") == "video":
             return self._video(song, params, base_url)
         if params.get("task") == "mix":
@@ -349,7 +421,7 @@ class MusicGenEngine:
         self.proc = AutoProcessor.from_pretrained("facebook/musicgen-small")
         self.model = MusicgenForConditionalGeneration.from_pretrained("facebook/musicgen-small").to(self.dev)
 
-    def generate(self, song, params, src_url=None, voice_url=None, base_url=None):
+    def generate(self, song, params, src_url=None, voice_url=None, base_url=None, selfie_url=None):
         from scipy.io import wavfile
         if song.get("vocal_type") != "Instrumental":
             raise RuntimeError("MusicGen cannot sing. Choose Instrumental or run the ACE-Step engine.")
@@ -362,7 +434,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 16 (lyric video)")
+    print("WORKER VERSION 17 (talking photo)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
@@ -372,6 +444,13 @@ def main():
         except Exception:
             traceback.print_exc()
             print("Voice conversion unavailable: voice covers will fail with a clear message.")
+    if os.environ.get("MELODY_TALK", "0") == "1":  # opt-in: adds 10+ minutes to the first start
+        try:
+            setup_talk()
+            print("Talking photo ready")
+        except Exception:
+            traceback.print_exc()
+            print("Talking photo unavailable: those jobs will fail with a clear message.")
     print("Worker started. Polling", API)
     while True:
         try:
@@ -388,7 +467,7 @@ def main():
                     continue
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
                 engine.progress = lambda n, j=job["id"]: call("/worker/progress", json={"job_id": j, "progress": n})
-                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"))
+                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"), got.get("selfie_url"))
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
                      files={"file": ("song" + ext, data, MIME[ext])})
                 print("Done", job["id"])

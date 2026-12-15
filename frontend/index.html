@@ -118,6 +118,19 @@
 <section class="view" id="library" hidden>
   <h1>My Music Library</h1>
   <div id="songList"><div class="card empty"><p>No saved songs yet. Sign in and create a song.</p></div></div>
+  <div class="card" id="talkBox" hidden>
+    <b id="talkTitle"></b>
+    <p class="note">Makes a short clip (up to 30 seconds) of YOUR face singing this song. Use a clear photo of your own face, looking at the camera. You also take a live selfie so we can check it is you. The video is marked "AI generated". Photos of other people and of anyone under 18 are rejected.</p>
+    <div class="grid">
+      <label class="full">Your photo<input type="file" id="talkPhoto" accept="image/*"></label>
+      <div class="full row"><button class="btn ghost" type="button" id="talkCam">Open camera for a live selfie</button><button class="btn" type="button" id="talkSnap" hidden>Take selfie</button></div>
+      <video id="talkVideo" class="full" autoplay playsinline muted hidden style="max-width:320px;border-radius:10px"></video>
+      <img id="talkPrev" class="full" alt="Your selfie" hidden style="max-width:200px;border-radius:10px">
+      <label>Start at (seconds into the song)<input id="talkStart" type="number" min="0" max="600" value="0"></label>
+      <label class="check full"><input type="checkbox" id="talkConsent"> This is my own face and I am not using anyone else's photo. I understand the video is marked AI generated.</label>
+      <div class="full row"><button class="btn" type="button" id="talkGo">Create talking photo</button><button class="btn ghost" type="button" id="talkCancel">Cancel</button></div>
+    </div>
+  </div>
   <div class="card" id="vidBox" hidden>
     <b id="vidTitle"></b>
     <p class="note">Makes an MP4 with an animated waveform, the title and your lyrics. Lyric timing is estimated, so change the start time if the words come too early or late.</p>

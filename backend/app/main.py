@@ -322,6 +322,52 @@ async def create_mix(file: UploadFile = File(...), song_id: str = Form(...), gai
     return {"job_id": job["id"], "song_id": song["id"]}
 
 
+@app.post("/api/talking")
+async def create_talking(photo: UploadFile = File(...), selfie: UploadFile = File(...), song_id: str = Form(...),
+                         clip_start: float = Form(0.0), consent: str = Form(""), uid: str = Depends(user)):
+    """Animate the user's OWN face to sing part of a song. Paid/admin only; the worker checks photo vs live selfie."""
+    if consent.lower() not in ("on", "true", "1"):
+        raise HTTPException(422, "Confirm this is your own face and that the video will be marked AI generated.")
+    plan, _ = await current_plan(uid)
+    if not LIMITS[plan]["covers"]:
+        raise HTTPException(403, "Talking photos are available on the paid plans.")
+    if not 0 <= clip_start <= 600:
+        raise HTTPException(422, "Start time is out of range.")
+    try:
+        uuid.UUID(song_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid song.")
+    base = await rest("GET", "songs", one=True, params={"id": f"eq.{song_id}", "user_id": f"eq.{uid}"})
+    if not base or base["status"] != "done" or not base.get("audio_path") or base.get("vocal_type") in ("Lyrics", "Video"):
+        raise HTTPException(404, "Song not found or not finished.")
+    if uid not in ADMINS:
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        if await count("songs", params={"user_id": f"eq.{uid}", "vocal_type": "eq.Video", "created_at": f"gte.{day}"}) >= 5:
+            raise HTTPException(429, "Daily limit reached: 5 videos per day.")
+    paths = {}
+    for key, f in (("photo", photo), ("selfie", selfie)):
+        ext = Path(f.filename or "").suffix.lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            raise HTTPException(415, "Use a JPG, PNG or WEBP image.")
+        data = await f.read()
+        if not data or len(data) > 8 * 1024 * 1024:
+            raise HTTPException(413, "Image is empty or larger than 8 MB.")
+        paths[key] = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
+        r = await http.post(f"{SB}/storage/v1/object/songs/{paths[key]}", content=data,
+                            headers=hdr({"Content-Type": "image/" + ext[1:].replace("jpg", "jpeg"), "x-upsert": "true"}))
+        if r.status_code >= 300:
+            raise HTTPException(502, f"Storage error: {r.text[:200]}")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": f"{base.get('title') or 'Untitled'} (talking photo)"[:80], "prompt": "Talking photo",
+        "lyrics": "", "genre": base.get("genre"), "language": base.get("language"), "mood": "",
+        "vocal_type": "Video", "status": "queued", "owner": "user"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "talk", "status": "queued", "progress": 0,
+        "params": {"task": "talk", "src_path": paths["photo"], "selfie_path": paths["selfie"], "base_path": base["audio_path"],
+                   "clip_start": clip_start, "own_face_confirmed": True}})
+    return {"job_id": job["id"], "song_id": song["id"]}
+
+
 class VideoReq(BaseModel):
     song_id: str
     lyrics: str = Field("", max_length=4000)
@@ -837,6 +883,7 @@ async def claim():
     vp = (got.get("params") or {}).get("voice_path")
     return {"job": got, "song": song, "src_url": await sign(src) if src else None,
             "voice_url": await sign(vp) if vp else None,
+            "selfie_url": await sign((got.get("params") or {}).get("selfie_path")) if (got.get("params") or {}).get("selfie_path") else None,
             "base_url": await sign((got.get("params") or {}).get("base_path")) if (got.get("params") or {}).get("base_path") else None}
 
 
@@ -873,9 +920,10 @@ async def complete(job_id: str = Form(...), model_name: str = Form(""), file: Up
     if r.status_code >= 300:
         raise HTTPException(502, f"Storage error: {r.text[:200]}")
     await rest("PATCH", "songs", params={"id": f"eq.{song['id']}"}, json={"status": "done", "audio_path": path})
-    src = (job.get("params") or {}).get("src_path")
-    if src:  # the upload is no longer needed once the result exists: save storage
-        await http.delete(f"{SB}/storage/v1/object/songs/{src}", headers=hdr())
+    for key in ("src_path", "selfie_path"):  # uploads are no longer needed once the result exists: save storage
+        up = (job.get("params") or {}).get(key)
+        if up:
+            await http.delete(f"{SB}/storage/v1/object/songs/{up}", headers=hdr())
     await rest("PATCH", "generation_jobs", params={"id": f"eq.{job_id}"},
                json={"status": "done", "progress": 100, "model_name": model_name, "updated_at": now()})
     return {"ok": True}
