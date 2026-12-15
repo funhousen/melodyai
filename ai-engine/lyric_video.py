@@ -1,5 +1,6 @@
 """Lyric and waveform video with ffmpeg only (no AI model, no GPU). Lyric timing is estimated, not aligned."""
-import os, re, subprocess
+import os, re, subprocess, unicodedata
+from difflib import SequenceMatcher
 
 FONT = "DejaVu Sans"  # falls back to any installed font if missing
 
@@ -20,8 +21,7 @@ def _clean(text):
 
 def timed_lines(lyrics, duration, start):
     """Spread the lyric lines over the song after `start` seconds, longer lines get more time."""
-    lines = [l.strip() for l in (lyrics or "").splitlines()]
-    lines = [l for l in lines if l and not re.fullmatch(r"\[[^\]]*\]", l)]
+    lines = _lines(lyrics)
     if not lines:
         return []
     end = max(start + 5, duration - 6)
@@ -31,6 +31,60 @@ def timed_lines(lyrics, duration, start):
         d = span * w / sum(weights)
         out.append((t, t + d, line))
         t += d
+    return out
+
+
+def _lines(lyrics):
+    lines = [l.strip() for l in (lyrics or "").splitlines()]
+    return [l for l in lines if l and not re.fullmatch(r"\[[^\]]*\]", l)]
+
+
+def _norm(word):
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKD", word.lower()))
+
+
+def align_lyrics(lyrics, words, duration):
+    """Match lyric lines to speech-recognition words [{w, s, e}] and return [(start, end, line)].
+    Lines the recogniser missed get times interpolated between matched neighbours."""
+    lines = _lines(lyrics)
+    words = [w for w in words if _norm(w["w"])]
+    if not lines or not words:
+        return []
+    lt, owner = [], []
+    for i, line in enumerate(lines):
+        for tok in line.split():
+            if _norm(tok):
+                lt.append(_norm(tok)); owner.append(i)
+    wt = [_norm(w["w"]) for w in words]
+    first, last = {}, {}
+    for a, b, n in SequenceMatcher(None, lt, wt, autojunk=False).get_matching_blocks():
+        for k in range(n):
+            li, w = owner[a + k], words[b + k]
+            first[li] = min(first.get(li, 1e9), w["s"]); last[li] = max(last.get(li, 0.0), w["e"])
+    if len(first) < max(2, len(lines) * 0.25):
+        raise RuntimeError("Too few lyric lines matched what was heard in the song.")
+    weight = [max(len(l), 10) for l in lines]
+    start, end = [first.get(i) for i in range(len(lines))], [last.get(i) for i in range(len(lines))]
+    matched = sorted(first)
+    # fill each run of unmatched lines between two anchors in proportion to line length
+    anchors = [(-1, words[0]["s"])] + [(i, None) for i in matched] + [(len(lines), min(duration, words[-1]["e"] + 1))]
+    for (i0, _), (i1, _) in zip(anchors, anchors[1:]):
+        run = list(range(i0 + 1, i1))
+        if not run:
+            continue
+        t0 = words[0]["s"] if i0 < 0 else end[i0]
+        t1 = min(duration, words[-1]["e"] + 1) if i1 >= len(lines) else start[i1]
+        t1 = max(t1, t0 + 1.5 * len(run))
+        total, t = sum(weight[i] for i in run), t0
+        for i in run:
+            d = (t1 - t0) * weight[i] / total
+            start[i], end[i], t = t, t + d, t + d
+    out, prev = [], 0.0
+    for i, line in enumerate(lines):
+        s0 = max(start[i], prev)
+        nxt = max(start[i + 1], s0 + 0.5) if i + 1 < len(lines) and start[i + 1] is not None else duration
+        e0 = max(s0 + 1.2, min(nxt - 0.05, s0 + 8.0, duration))
+        out.append((s0, e0, line)); prev = s0
     return out
 
 
@@ -49,12 +103,12 @@ def build_ass(title, items, duration):
     return head + "\n".join(ev) + "\n"
 
 
-def make_video(audio, title, lyrics, start, out):
+def make_video(audio, title, lyrics, start, out, timings=None):
     """Render a 1280x720 MP4: dark orange background, animated waveform, timed lyrics, title."""
     dur = probe_duration(audio)
     work = os.path.dirname(os.path.abspath(out))
     with open(os.path.join(work, "lyrics.ass"), "w", encoding="utf-8") as f:
-        f.write(build_ass(title or "Untitled", timed_lines(lyrics, dur, float(start)), dur))
+        f.write(build_ass(title or "Untitled", timings or timed_lines(lyrics, dur, float(start)), dur))
     # showwaves draws a dim wave, so brighten and tint it orange, key out the black, overlay on the background.
     graph = ("[0:a]showwaves=s=1280x200:mode=cline:colors=white:rate=25,format=rgb24,"
              "lutrgb=r='val*2.12':g='val*0.98':b='val*0.19',format=yuv420p,lumakey=threshold=0.06:tolerance=0.04:softness=0.1[w];"
