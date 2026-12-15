@@ -377,6 +377,7 @@ class VideoReq(BaseModel):
     song_id: str
     lyrics: str = Field("", max_length=4000)
     lyrics_start: float = Field(8, ge=0, le=120)
+    align: bool = True
 
 
 @app.post("/api/videos")
@@ -402,7 +403,7 @@ async def create_video(req: VideoReq, uid: str = Depends(user)):
         "vocal_type": "Video", "status": "queued", "owner": "user"})
     job = await rest("POST", "generation_jobs", one=True, json={
         "user_id": uid, "song_id": song["id"], "job_type": "video", "status": "queued", "progress": 0,
-        "params": {"task": "video", "base_path": base["audio_path"], "lyrics_start": req.lyrics_start}})
+        "params": {"task": "video", "base_path": base["audio_path"], "lyrics_start": req.lyrics_start, "align": req.align}})
     return {"job_id": job["id"], "song_id": song["id"]}
 
 

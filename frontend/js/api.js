@@ -249,7 +249,7 @@ $("#vidCancel").onclick = () => { $("#vidBox").hidden = true; };
 $("#vidGo").onclick = async () => {
   if (!session) return say("Sign in first.");
   try {
-    const r = await api("/api/videos", {method: "POST", body: JSON.stringify({song_id: vidSong.id, lyrics: $("#vidLyrics").value, lyrics_start: +$("#vidStart").value || 0})});
+    const r = await api("/api/videos", {method: "POST", body: JSON.stringify({song_id: vidSong.id, lyrics: $("#vidLyrics").value, lyrics_start: +$("#vidStart").value || 0, align: $("#vidAlign").checked})});
     $("#vidBox").hidden = true; say("Queued. Waiting for the GPU worker..."); poll(r.job_id);
   } catch (e) { say(e.message); }
 };

@@ -134,10 +134,11 @@
   </div>
   <div class="card" id="vidBox" hidden>
     <b id="vidTitle"></b>
-    <p class="note">Makes an MP4 with an animated waveform, the title and your lyrics. Lyric timing is estimated, so change the start time if the words come too early or late.</p>
+    <p class="note">Makes an MP4 with an animated waveform, the title and your lyrics. The worker listens to the vocals to time each line. If that fails, timing is estimated from the start time.</p>
     <div class="grid">
       <label class="full">Lyrics to show (optional)<textarea id="vidLyrics" rows="8"></textarea></label>
       <label>Lyrics start after (seconds)<input id="vidStart" type="number" min="0" max="120" value="8"></label>
+      <label class="check"><input type="checkbox" id="vidAlign" checked> Match lyrics to the singing (slower)</label>
       <div class="full row"><button class="btn" type="button" id="vidGo">Create video</button><button class="btn ghost" type="button" id="vidCancel">Cancel</button></div>
     </div>
   </div>

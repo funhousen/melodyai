@@ -78,7 +78,21 @@ def setup_voice():
         traceback.print_exc()
         print("Lead-vocal separation unavailable: 'Lead voice only' jobs will fail with a clear message.")
         sep_bin = None
-    VC.update(sv=sv, py=py, sep=sep_bin)
+    # Whisper (faster-whisper, CPU) to hear when each lyric line is sung, for lyric videos
+    w_env = os.path.join(VC_ROOT, "venv-whisper")
+    w_py, w_ready = os.path.join(w_env, "bin", "python"), os.path.join(w_env, ".ready")
+    try:
+        if not os.path.exists(w_ready):
+            if not os.path.exists(w_py):
+                sh([UV, "venv", w_env, "--python", "3.10"])
+            sh([UV, "pip", "install", "--python", w_py, "faster-whisper"])
+            sh([w_py, "-c", "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"])
+            open(w_ready, "w").close()
+    except Exception:
+        traceback.print_exc()
+        print("Lyric alignment unavailable: lyric videos will use estimated timing.")
+        w_py = None
+    VC.update(sv=sv, py=py, sep=sep_bin, whisper=w_py)
 
 
 def download(url, path):
@@ -345,6 +359,23 @@ class AceStepEngine:
         with open(final, "rb") as f:
             return f.read(), ".mp4"
 
+    def _align(self, audio, song, params, work):
+        """Hear when each lyric line is sung: isolate vocals (Demucs), transcribe (Whisper), match to the lyrics."""
+        import json as _json
+        from lyric_video import align_lyrics, probe_duration
+        src = audio
+        if VC.get("py"):
+            try:
+                sh([VC["py"], "-m", "demucs", "--two-stems", "vocals", "--mp3", "-o", os.path.join(work, "sep"), audio])
+                src = first(os.path.join(work, "sep", "**", "vocals.mp3"))
+            except Exception as e:
+                print("Vocal separation failed, listening to the full mix instead:", e)
+        lang = {"English": "en", "Swahili": "sw"}.get(song.get("language"), "auto")
+        res = subprocess.run([VC["whisper"], os.path.join(os.path.dirname(os.path.abspath(__file__)), "transcribe.py"), src, lang],
+                             capture_output=True, text=True)
+        words = _json.loads(res.stdout.strip().splitlines()[-1])
+        return align_lyrics(song.get("lyrics") or "", words, probe_duration(audio), float(params.get("lyrics_start", 8)))
+
     def _video(self, song, params, base_url):
         """Lyric + waveform video with ffmpeg (no AI model). Lyric timing is estimated."""
         from lyric_video import make_video
@@ -352,8 +383,14 @@ class AceStepEngine:
             raise RuntimeError("Video job is missing its audio file.")
         work = tempfile.mkdtemp()
         audio = download(base_url, os.path.join(work, "song" + (os.path.splitext(params.get("base_path", ""))[1] or ".mp3")))
+        timings = None
+        if params.get("align") and (song.get("lyrics") or "").strip() and VC.get("whisper"):
+            try:
+                timings = self._align(audio, song, params, work)
+            except Exception as e:  # fall back to estimated timing rather than failing the video
+                print("Lyric alignment failed, using estimated timing:", e)
         out = make_video(audio, song.get("title") or "Untitled", song.get("lyrics") or "", params.get("lyrics_start", 8),
-                         os.path.join(work, "video.mp4"))
+                         os.path.join(work, "video.mp4"), timings)
         with open(out, "rb") as f:
             return f.read(), ".mp4"
 
@@ -434,7 +471,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 18 (named workers)")
+    print("WORKER VERSION 19 (lyric alignment)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
     if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs

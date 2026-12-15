@@ -43,7 +43,7 @@ def _norm(word):
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKD", word.lower()))
 
 
-def align_lyrics(lyrics, words, duration):
+def align_lyrics(lyrics, words, duration, start_hint=0.0):
     """Match lyric lines to speech-recognition words [{w, s, e}] and return [(start, end, line)].
     Lines the recogniser missed get times interpolated between matched neighbours."""
     lines = _lines(lyrics)
@@ -66,19 +66,28 @@ def align_lyrics(lyrics, words, duration):
     weight = [max(len(l), 10) for l in lines]
     start, end = [first.get(i) for i in range(len(lines))], [last.get(i) for i in range(len(lines))]
     matched = sorted(first)
-    # fill each run of unmatched lines between two anchors in proportion to line length
-    anchors = [(-1, words[0]["s"])] + [(i, None) for i in matched] + [(len(lines), min(duration, words[-1]["e"] + 1))]
-    for (i0, _), (i1, _) in zip(anchors, anchors[1:]):
+    # pace of the lines that were heard (seconds per character), used to place lines that were missed
+    paces = sorted((last[i] - first[i]) / weight[i] for i in matched if last[i] > first[i])
+    pace, gap = (paces[len(paces) // 2] if paces else 0.08), 1.0
+    anchors = [-1] + matched + [len(lines)]
+    for i0, i1 in zip(anchors, anchors[1:]):
         run = list(range(i0 + 1, i1))
         if not run:
             continue
-        t0 = words[0]["s"] if i0 < 0 else end[i0]
-        t1 = min(duration, words[-1]["e"] + 1) if i1 >= len(lines) else start[i1]
-        t1 = max(t1, t0 + 1.5 * len(run))
-        total, t = sum(weight[i] for i in run), t0
-        for i in run:
-            d = (t1 - t0) * weight[i] / total
-            start[i], end[i], t = t, t + d, t + d
+        if i0 < 0:  # before the first heard line: work backwards from it
+            t = start[i1]
+            for i in reversed(run):
+                end[i] = max(t - gap, 0.0); start[i] = max(end[i] - pace * weight[i], 0.0); t = start[i]
+        elif i1 >= len(lines):  # after the last heard line: work forwards
+            t = end[i0] + gap
+            for i in run:
+                start[i] = t; end[i] = min(t + pace * weight[i], duration); t = end[i] + gap
+        else:  # between two heard lines: share the space by line length
+            t0, t1 = end[i0], max(start[i1], end[i0] + 1.5 * len(run))
+            total, t = sum(weight[i] for i in run), t0
+            for i in run:
+                d = (t1 - t0) * weight[i] / total
+                start[i], end[i], t = t, t + d, t + d
     out, prev = [], 0.0
     for i, line in enumerate(lines):
         s0 = max(start[i], prev)
