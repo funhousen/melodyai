@@ -1,0 +1,82 @@
+name: Build Android app
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Also publish the signed APK as a GitHub Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Capacitor
+        run: npm install
+
+      - name: Create the Android project
+        run: npx cap add android
+
+      - name: Icons and splash screen
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#120b06' --splashBackgroundColor '#120b06'
+
+      - name: Permissions and version
+        run: |
+          node scripts/patch-manifest.mjs
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+
+      - name: Build (signed release if a keystore secret exists, otherwise a debug APK)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cd android
+          if [ -z "${KS_B64:-}" ]; then
+            echo "No keystore secret found: building a debug APK for testing."
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../out/Melody-AI-debug.apk
+          else
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/melody.jks"
+            ./gradlew --no-daemon assembleRelease bundleRelease
+            BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+            "$BT/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/melody.jks" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out ../out/Melody-AI.apk "$RUNNER_TEMP/aligned.apk"
+            cp app/build/outputs/bundle/release/app-release.aab ../out/Melody-AI.aab
+            jarsigner -keystore "$RUNNER_TEMP/melody.jks" -storepass:env KS_PASS -keypass:env KEY_PASS ../out/Melody-AI.aab "$KEY_ALIAS"
+            "$BT/apksigner" verify --print-certs ../out/Melody-AI.apk | head -3
+            rm -f "$RUNNER_TEMP/melody.jks"
+          fi
+          ls -la ../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: melody-ai-android
+          path: android-app/out/*
+
+      - name: Publish a GitHub Release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "android-v${{ github.run_number }}" out/* --title "Melody AI Android ${{ github.run_number }}" --notes "Built from commit ${{ github.sha }}"
