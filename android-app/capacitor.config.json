@@ -1,0 +1,12 @@
+{
+  "appId": "com.melodyai.app",
+  "appName": "Melody AI",
+  "webDir": "www",
+  "backgroundColor": "#120b06",
+  "server": {
+    "url": "https://melodyai-mxql.onrender.com",
+    "androidScheme": "https",
+    "errorPath": "error.html",
+    "allowNavigation": ["melodyai-mxql.onrender.com", "checkout.paystack.com", "*.paystack.com", "*.paystack.co"]
+  }
+}
