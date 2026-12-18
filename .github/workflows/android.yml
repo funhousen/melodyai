@@ -53,7 +53,7 @@ jobs:
           mkdir -p out
           cd android
           if [ -z "${KS_B64:-}" ]; then
-            echo "No keystore secret found: building a debug APK for testing."
+            echo "No keystore secret found: building an unsigned-for-store debug APK for testing."
             ./gradlew --no-daemon assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../out/Melody-AI-debug.apk
           else
@@ -74,6 +74,21 @@ jobs:
         with:
           name: melody-ai-android
           path: android-app/out/*
+
+      - name: Publish the signed APK to the website
+        run: |
+          set -euo pipefail
+          if [ ! -f out/Melody-AI.apk ]; then echo "No signed APK was built: skipping."; exit 0; fi
+          mkdir -p ../frontend/downloads
+          cp out/Melody-AI.apk ../frontend/downloads/Melody-AI.apk
+          SIZE=$(stat -c %s out/Melody-AI.apk)
+          printf '{"version":"1.0.%s","size":%s,"date":"%s"}\n' "${{ github.run_number }}" "$SIZE" "$(date -u +%Y-%m-%d)" > ../frontend/downloads/latest.json
+          cd ..
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/downloads
+          git commit -m "Publish Android app 1.0.${{ github.run_number }}" || echo "Nothing new to commit"
+          git push
 
       - name: Publish a GitHub Release
         if: ${{ inputs.release }}
