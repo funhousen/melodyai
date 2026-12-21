@@ -17,6 +17,7 @@ MAX_AUDIO = 60 * 1024 * 1024
 CTYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".mp4": "video/mp4"}
 SRC_TYPES = {**CTYPES, ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
 MAX_SOURCE = 25 * 1024 * 1024
+MAX_CLEANUP = 50 * 1024 * 1024
 VOICE_TYPES = {".webm": "audio/webm", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".mp3": "audio/mpeg"}
 MAX_VOICE = 10 * 1024 * 1024
 
@@ -88,7 +89,7 @@ async def current_plan(uid):
 async def used(uid, lim):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=lim["window_days"])).isoformat()
     return await rest("GET", "songs", params={"user_id": f"eq.{uid}", "created_at": f"gte.{cutoff}",
-                                              "status": "neq.failed", "vocal_type": "not.in.(Lyrics,Video)", "select": "id,created_at", "order": "created_at.asc"})
+                                              "status": "neq.failed", "vocal_type": "not.in.(Lyrics,Video,Cleanup)", "select": "id,created_at", "order": "created_at.asc"})
 
 
 async def check_quota(uid):
@@ -370,6 +371,46 @@ async def create_talking(photo: UploadFile = File(...), selfie: UploadFile = Fil
         "user_id": uid, "song_id": song["id"], "job_type": "talk", "status": "queued", "progress": 0,
         "params": {"task": "talk", "src_path": paths["photo"], "selfie_path": paths["selfie"], "base_path": base["audio_path"],
                    "clip_start": clip_start, "own_face_confirmed": True}})
+    return {"job_id": job["id"], "song_id": song["id"]}
+
+
+@app.post("/api/cleanups")
+async def create_cleanup(file: UploadFile = File(...), noise: str = Form("balanced"), trim_pauses: str = Form(""),
+                         remove_fillers: str = Form(""), language: str = Form("auto"), loudness: float = Form(-16.0),
+                         rights: str = Form(""), uid: str = Depends(user)):
+    """Clean a spoken recording (podcast, interview). Paid/admin feature; runs on any worker, GPU not needed."""
+    if rights.lower() not in ("on", "true", "1"):
+        raise HTTPException(422, "Confirm the recording is yours or you have permission to use it.")
+    plan, _ = await current_plan(uid)
+    if not LIMITS[plan]["covers"]:
+        raise HTTPException(403, "Voice cleanup is available on the paid plans.")
+    if noise not in ("gentle", "balanced", "strong") or language not in ("auto", "en", "sw") or not -24 <= loudness <= -12:
+        raise HTTPException(422, "A cleanup setting is out of range.")
+    if uid not in ADMINS:
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        if await count("songs", params={"user_id": f"eq.{uid}", "vocal_type": "eq.Cleanup", "created_at": f"gte.{day}"}) >= 10:
+            raise HTTPException(429, "Daily limit reached: 10 cleanups per day.")
+    allowed = {**SRC_TYPES, **VOICE_TYPES, ".aac": "audio/aac"}
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in allowed:
+        raise HTTPException(415, "Use an MP3, M4A, WAV, OGG, FLAC, AAC or WEBM recording.")
+    data = await file.read()
+    if not data or len(data) > MAX_CLEANUP:
+        raise HTTPException(413, "Recording is empty or larger than 50 MB. Export it as MP3 to make it smaller.")
+    path = f"{uid}/sources/{uuid.uuid4().hex}{ext}"
+    r = await http.post(f"{SB}/storage/v1/object/songs/{path}", content=data,
+                        headers=hdr({"Content-Type": allowed[ext], "x-upsert": "true"}))
+    if r.status_code >= 300:
+        raise HTTPException(502, f"Storage error: {r.text[:200]}")
+    song = await rest("POST", "songs", one=True, json={
+        "user_id": uid, "title": ("Cleaned: " + (Path(file.filename or "recording").stem or "recording"))[:80],
+        "prompt": "Voice cleanup", "lyrics": "", "genre": "Voice", "language": language, "mood": "",
+        "vocal_type": "Cleanup", "status": "queued", "owner": "user"})
+    job = await rest("POST", "generation_jobs", one=True, json={
+        "user_id": uid, "song_id": song["id"], "job_type": "cleanup", "status": "queued", "progress": 0,
+        "params": {"task": "cleanup", "src_path": path, "noise": noise, "language": language, "loudness": loudness,
+                   "trim_pauses": trim_pauses.lower() in ("on", "true", "1"),
+                   "remove_fillers": remove_fillers.lower() in ("on", "true", "1"), "rights_confirmed": True}})
     return {"job_id": job["id"], "song_id": song["id"]}
 
 
@@ -892,12 +933,15 @@ async def admin_workers(_: str = Depends(admin)):
 
 # ---- Worker endpoints (called by the Colab/Kaggle GPU worker with X-Worker-Token) ----
 @app.post("/worker/claim", dependencies=[Depends(worker)])
-async def claim():
+async def claim(types: str = ""):
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=STALE_SECONDS)).isoformat()
     await rest("PATCH", "generation_jobs", params={"status": "eq.running", "updated_at": f"lt.{cutoff}"},
                json={"status": "queued", "progress": 0})
-    job = await rest("GET", "generation_jobs", one=True,
-                     params={"status": "eq.queued", "order": "created_at.asc", "limit": 1})
+    qp = {"status": "eq.queued", "order": "created_at.asc", "limit": 1}
+    wanted = re.sub(r"[^a-z,]", "", types.lower())  # a CPU-only worker asks only for jobs it can do
+    if wanted:
+        qp["job_type"] = f"in.({wanted})"
+    job = await rest("GET", "generation_jobs", one=True, params=qp)
     if not job:
         return {"job": None}
     got = await rest("PATCH", "generation_jobs", one=True,

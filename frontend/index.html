@@ -17,6 +17,7 @@
     <a href="#create">Create Song</a>
     <a href="#cover">AI Cover Studio</a>
     <a href="#voice">Voice Studio</a>
+    <a href="#cleanup">Voice Cleanup</a>
     <a href="#lyrics">Lyrics Studio</a>
     <a href="#art">Album Art</a>
     <a href="#library">My Music Library</a>
@@ -76,6 +77,21 @@
     <label class="full">Lyrics <small>Optional</small><textarea name="lyrics" rows="5"></textarea></label>
     <label class="check full"><input type="checkbox" name="rights" id="rights"> I own this audio or have permission to use it.</label>
     <div class="full row"><button class="btn" type="submit">Create cover</button><span class="note">Re-performs the song in a new style with ACE-Step. It does not copy anyone's voice.</span></div>
+  </form>
+</section>
+
+<section class="view" id="cleanup" hidden>
+  <h1>Voice Cleanup</h1>
+  <p class="lead">For spoken recordings such as podcasts and conversations: removes background noise, evens out the volume, and can shorten long pauses and cut filler words like “um” and “uh”.</p>
+  <form class="card grid" id="cleanForm">
+    <label class="full">Recording <small>MP3, M4A, WAV, OGG or FLAC, up to 50 MB and 30 minutes</small><input type="file" id="cleanFile" accept="audio/*"></label>
+    <label>Noise removal<select id="cleanNoise"><option value="gentle">Gentle</option><option value="balanced" selected>Balanced</option><option value="strong">Strong</option></select></label>
+    <label>Loudness<select id="cleanLufs"><option value="-16" selected>Podcast standard</option><option value="-14">Louder</option><option value="-19">Quieter</option></select></label>
+    <label class="check full"><input type="checkbox" id="cleanPauses" checked> Shorten long pauses (over 0.8 seconds)</label>
+    <label class="check full"><input type="checkbox" id="cleanFillers"> Cut filler words such as “um” and “uh” (English works best, adds several minutes)</label>
+    <label>Language of the recording<select id="cleanLang"><option value="auto">Detect automatically</option><option value="en">English</option><option value="sw">Swahili</option></select></label>
+    <label class="check full"><input type="checkbox" id="cleanRights"> This is my own recording, or I have permission to use it.</label>
+    <div class="full row"><button class="btn" type="submit">Clean up my recording</button><span class="note">Paid feature. A 30-minute recording can take 15 to 30 minutes. The result appears in My Music Library.</span></div>
   </form>
 </section>
 

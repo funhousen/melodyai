@@ -39,6 +39,11 @@ function renderSongs(songs) {
       w.onclick = () => { vid.hidden = !vid.hidden; if (vid.hidden) vid.pause(); else vid.play(); };
       const dl = document.createElement("a"); dl.className = "btn ghost"; dl.textContent = "Download"; dl.href = s.audio_url; dl.download = (s.title || "video") + ".mp4";
       card.append(w, dl, vid);
+    } else if (s.audio_url && s.vocal_type === "Cleanup") {
+      const p = document.createElement("button"); p.className = "btn"; p.textContent = "Play";
+      p.onclick = () => window.loadTrack(s.audio_url, s.title || "Cleaned recording", "Voice cleanup");
+      const dl = document.createElement("a"); dl.className = "btn ghost"; dl.textContent = "Download"; dl.href = s.audio_url; dl.download = (s.title || "cleaned") + ".mp3";
+      card.append(p, dl);
     } else if (s.audio_url) {
       const p = document.createElement("button"); p.className = "btn"; p.textContent = "Play";
       p.onclick = () => window.loadTrack(s.audio_url, s.title || "Untitled", s.genre + ", " + s.language);
@@ -200,6 +205,27 @@ async function handlePaymentReturn() {
   } catch (e) { say(e.message); }
 }
 detectRegion();
+
+// ---- Voice Cleanup ----
+$("#cleanForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!session) { say("Sign in first."); location.hash = "#account"; return; }
+  const file = $("#cleanFile").files[0];
+  if (!file) return say("Choose a recording first.");
+  if (!$("#cleanRights").checked) return say("Confirm the recording is yours or you have permission to use it.");
+  const fd = new FormData();
+  fd.append("file", file, file.name); fd.append("noise", $("#cleanNoise").value); fd.append("loudness", $("#cleanLufs").value);
+  fd.append("language", $("#cleanLang").value); fd.append("rights", "on");
+  if ($("#cleanPauses").checked) fd.append("trim_pauses", "on");
+  if ($("#cleanFillers").checked) fd.append("remove_fillers", "on");
+  try {
+    say("Uploading...");
+    const r = await fetch("/api/cleanups", {method: "POST", headers: {Authorization: "Bearer " + session.access_token}, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed (" + r.status + ")");
+    say("Uploaded. Waiting for a worker. This can take a while for long recordings."); poll(d.job_id);
+  } catch (err) { say(err.message); }
+});
 
 // ---- Talking photo (own face only) ----
 let talkSong = null, talkSelfie = null, talkStream = null;

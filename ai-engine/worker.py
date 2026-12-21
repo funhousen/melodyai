@@ -1,6 +1,6 @@
 """Melody AI GPU worker. Runs in Google Colab or Kaggle and polls the API for jobs.
 Env: MELODY_API (your Render URL), WORKER_TOKEN. Optional: MELODY_ENGINE=acestep|musicgen, ACESTEP_ROOT."""
-import glob, io, os, shutil, subprocess, sys, tempfile, time, traceback
+import glob, io, os, shutil, subprocess, sys, tempfile, threading, time, traceback
 import requests
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -103,6 +103,43 @@ def download(url, path):
     return path
 
 
+CLEAN = {}  # filled by setup_cleanup()
+CPU_MODE = os.environ.get("MELODY_MODE") == "cpu"  # no GPU model: only tasks that need no GPU
+JOB_TYPES = os.environ.get("MELODY_JOB_TYPES") or ("cleanup,mix,video" if CPU_MODE else "")
+
+
+def setup_cleanup():
+    """DeepFilterNet (noise removal) and faster-whisper (filler words), each in its own Python 3.10 env under /tmp. CPU only."""
+    root = os.path.join(VC_ROOT, "clean")
+    os.makedirs(root, exist_ok=True)
+    env = os.path.join(root, "venv-dfn")
+    dpy, ready = os.path.join(env, "bin", "python"), os.path.join(env, ".ready")
+    if not os.path.exists(ready):
+        if not os.path.exists(dpy):
+            sh([UV, "venv", env, "--python", "3.10"])
+        sh([UV, "pip", "install", "--python", dpy, "pip"])
+        # DeepFilterNet needs the older torchaudio API, so pin torch 2.0 (CPU build)
+        sh([dpy, "-m", "pip", "install", "-q", "torch==2.0.1", "torchaudio==2.0.2", "numpy<2", "--index-url", "https://download.pytorch.org/whl/cpu",
+            "--extra-index-url", "https://pypi.org/simple"])
+        sh([dpy, "-m", "pip", "install", "-q", "deepfilternet"])
+        open(ready, "w").close()
+    wenv = os.path.join(VC_ROOT, "venv-whisper")  # shared with setup_voice()
+    wpy, wready = os.path.join(wenv, "bin", "python"), os.path.join(wenv, ".ready")
+    try:
+        if not os.path.exists(wready):
+            if not os.path.exists(wpy):
+                sh([UV, "venv", wenv, "--python", "3.10"])
+            sh([UV, "pip", "install", "--python", wpy, "faster-whisper"])
+            sh([wpy, "-c", "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"])
+            open(wready, "w").close()
+    except Exception:
+        traceback.print_exc()
+        print("Speech recognition unavailable: filler-word removal and lyric timing will not work.")
+        wpy = None
+    CLEAN.update(dfn=dpy, whisper=wpy)
+    VC.setdefault("whisper", wpy)  # lets a CPU worker time lyric videos too
+
+
 TALK = {}  # filled by setup_talk()
 FACE_MIN = float(os.environ.get("FACE_MATCH_MIN", "0.40"))  # cosine similarity needed between photo and live selfie
 
@@ -196,7 +233,9 @@ class AceStepEngine:
         from acestep.llm_inference import LLMHandler
         self.dit, self.llm = AceStepHandler(), LLMHandler()
         # T4/P100 GPUs have no bfloat16 and float16 overflows to NaN in the DiT, so default to float32.
-        os.environ.setdefault("ACESTEP_DTYPE", "float32")
+        import torch as _t
+        if not (_t.cuda.is_available() and _t.cuda.get_device_capability()[0] >= 8):  # Ampere or newer handles bfloat16 natively
+            os.environ.setdefault("ACESTEP_DTYPE", "float32")
         try:  # offload keeps idle parts on the CPU so a 15 GB T4 can hold the float32 model
             self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda",
                                         offload_to_cpu=True)
@@ -204,7 +243,7 @@ class AceStepEngine:
             print("offload_to_cpu not accepted, initialising without it")
             self.dit.initialize_service(project_root=ACE_ROOT, config_path="acestep-v15-turbo", device="cuda")
         import torch
-        want = os.environ["ACESTEP_DTYPE"]
+        want = os.environ.get("ACESTEP_DTYPE", "default")
         print("DiT dtype after init:", getattr(self.dit, "dtype", None), "| wanted:", want)
         if want == "float32" and getattr(self.dit, "dtype", None) != torch.float32:
             for n in ("model", "vae", "text_encoder"):  # the env var was not honoured: cast by hand
@@ -359,6 +398,49 @@ class AceStepEngine:
         with open(final, "rb") as f:
             return f.read(), ".mp4"
 
+    def _cleanup(self, song, params, src_url):
+        """Spoken-voice cleanup: noise removal, optional filler and pause trimming, EQ, compression, loudness. CPU only."""
+        from lyric_video import probe_duration
+        from voice_cleanup import apply_cuts, filler_cuts, find_pauses, master, merge_cuts, read_wav, write_wav
+        import json as _json
+        if not CLEAN.get("dfn"):
+            raise RuntimeError("Voice cleanup is not set up on this worker (check the worker log).")
+        if not src_url:
+            raise RuntimeError("Cleanup job has no recording.")
+        prog = getattr(self, "progress", lambda n: None)
+        work = tempfile.mkdtemp()
+        src = download(src_url, os.path.join(work, "in" + (os.path.splitext(params.get("src_path", ""))[1] or ".mp3")))
+        if probe_duration(src) > 31 * 60:
+            raise RuntimeError("Recordings must be 30 minutes or shorter.")
+        wav = os.path.join(work, "mono48.wav")
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", wav])
+        prog(10)
+        flags = {"gentle": ["-a", "12"], "balanced": ["-a", "25"], "strong": ["--pf"]}.get(params.get("noise"), ["-a", "25"])
+        den = os.path.join(work, "den")
+        sh([os.path.join(os.path.dirname(CLEAN["dfn"]), "deepFilter"), wav, "-o", den, *flags])
+        clean = first(os.path.join(den, "*.wav"))
+        prog(45)
+        x, rate = read_wav(clean)
+        cuts = []
+        if params.get("remove_fillers"):
+            if not CLEAN.get("whisper"):
+                raise RuntimeError("Filler-word removal needs the speech-recognition tool, which is not set up on this worker.")
+            res = subprocess.run([CLEAN["whisper"], os.path.join(os.path.dirname(os.path.abspath(__file__)), "transcribe.py"),
+                                  clean, params.get("language") or "auto", "fillers"], capture_output=True, text=True)
+            try:
+                cuts += filler_cuts(_json.loads(res.stdout.strip().splitlines()[-1]))
+            except Exception:
+                raise RuntimeError("speech recognition failed: " + (res.stderr or res.stdout)[-200:])
+            prog(70)
+        if params.get("trim_pauses"):
+            cuts += find_pauses(x, rate, 0.8, 0.35)
+        edited = os.path.join(work, "edited.wav")
+        write_wav(edited, apply_cuts(x, rate, merge_cuts(cuts, len(x) / rate)), rate)
+        prog(85)
+        out = master(edited, os.path.join(work, "clean.mp3"), float(params.get("loudness", -16)))
+        with open(out, "rb") as f:
+            return f.read(), ".mp3"
+
     def _align(self, audio, song, params, work):
         """Hear when each lyric line is sung: isolate vocals (Demucs), transcribe (Whisper), match to the lyrics."""
         import json as _json
@@ -411,6 +493,8 @@ class AceStepEngine:
             return f.read(), ".mp3"
 
     def generate(self, song, params, src_url=None, voice_url=None, base_url=None, selfie_url=None):
+        if params.get("task") == "cleanup":
+            return self._cleanup(song, params, src_url)
         if params.get("task") == "talk":
             return self._talk(song, params, src_url, selfie_url, base_url)
         if params.get("task") == "video":
@@ -447,6 +531,14 @@ class AceStepEngine:
         return self._run(gp, tempfile.mkdtemp())
 
 
+class CpuEngine(AceStepEngine):
+    """No GPU model is loaded: handles cleanup, instrument mixes and lyric videos on a CPU-only machine."""
+    name = "cpu-tools"
+
+    def __init__(self):
+        pass
+
+
 class MusicGenEngine:
     """Fallback: ~20 second instrumentals only (weights are CC-BY-NC)."""
     name = "musicgen-small"
@@ -471,10 +563,20 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 19 (lyric alignment)")
+    print("WORKER VERSION 21 (voice cleanup)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
-    engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
-    if os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
+    if CPU_MODE:
+        engine = CpuEngine()
+    else:
+        engine = AceStepEngine() if ENGINE == "acestep" else MusicGenEngine()
+    if CPU_MODE or os.environ.get("MELODY_CLEANUP", "0") == "1":
+        try:
+            setup_cleanup()
+            print("Voice cleanup ready")
+        except Exception:
+            traceback.print_exc()
+            print("Voice cleanup unavailable: those jobs will fail with a clear message.")
+    if not CPU_MODE and os.environ.get("MELODY_VOICE", "1") == "1":  # first start takes a while: it installs Seed-VC and Demucs
         try:
             setup_voice()
             print("Voice conversion ready")
@@ -489,10 +591,14 @@ def main():
             traceback.print_exc()
             print("Talking photo unavailable: those jobs will fail with a clear message.")
     print("Worker started. Polling", API)
+    idle_min, last_active = float(os.environ.get("MELODY_IDLE_EXIT_MINUTES", "0")), time.time()
     while True:
         try:
-            got = call("/worker/claim")
+            got = call("/worker/claim", params={"types": JOB_TYPES} if JOB_TYPES else None)
             if not got["job"]:
+                if idle_min and time.time() - last_active > idle_min * 60:  # lets a rented GPU be stopped when nothing is waiting
+                    print("No jobs for", idle_min, "minutes: exiting. Stop the machine in your provider's dashboard.")
+                    return
                 time.sleep(5)
                 continue
             job, song = got["job"], got["song"]
@@ -503,14 +609,33 @@ def main():
                     print("Done", job["id"])
                     continue
                 call("/worker/progress", json={"job_id": job["id"], "progress": 10, "model_name": engine.name})
-                engine.progress = lambda n, j=job["id"]: call("/worker/progress", json={"job_id": j, "progress": n})
-                data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"), got.get("selfie_url"))
+                stop, prog = threading.Event(), {"n": 10}
+
+                def beat(j=job["id"]):  # keeps a long job from being handed to another worker
+                    while not stop.wait(60):
+                        try:
+                            call("/worker/progress", json={"job_id": j, "progress": prog["n"]})
+                        except Exception:
+                            pass
+
+                def setp(n, j=job["id"]):
+                    prog["n"] = n
+                    call("/worker/progress", json={"job_id": j, "progress": n})
+
+                threading.Thread(target=beat, daemon=True).start()
+                engine.progress = setp
+                try:
+                    data, ext = engine.generate(song, job.get("params") or {}, got.get("src_url"), got.get("voice_url"), got.get("base_url"), got.get("selfie_url"))
+                finally:
+                    stop.set()
                 call("/worker/complete", data={"job_id": job["id"], "model_name": engine.name},
                      files={"file": ("song" + ext, data, MIME[ext])})
                 print("Done", job["id"])
             except Exception as e:
                 traceback.print_exc()
                 call("/worker/fail", json={"job_id": job["id"], "error": str(e)[:480]})
+            finally:
+                last_active = time.time()
         except requests.RequestException as e:
             print("API unreachable, retrying:", e)  # Render free tier may be waking up
             time.sleep(15)
