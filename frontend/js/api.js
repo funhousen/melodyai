@@ -113,13 +113,7 @@ async function init() {
     const c = await api("/api/config");
     if (!c.supabase_url || !c.anon_key) throw new Error("x");
     sb = supabase.createClient(c.supabase_url, c.anon_key);
-  } catch (e) {
-    $("#authForm").hidden = true; $("#who").hidden = false;
-    $("#who").textContent = typeof supabase === "undefined"
-      ? "Login could not start: the sign-in library did not load. Check your internet connection or ad blocker, then reload the page."
-      : "Accounts are not configured on this server yet, or could not start (" + (e && e.message ? e.message : e) + "). Check the Supabase variables in Render.";
-    return;
-  }
+  } catch { $("#authForm").hidden = true; $("#who").hidden = false; $("#who").textContent = "Accounts are not configured on this server yet. Add the Supabase variables in Render."; return; }
   setSession((await sb.auth.getSession()).data.session);
   handlePaymentReturn();
   sb.auth.onAuthStateChange((ev, s) => {
