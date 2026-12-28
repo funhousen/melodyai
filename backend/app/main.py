@@ -1030,5 +1030,25 @@ async def fail(f: Fail):
     return {"ok": True}
 
 
+SUPA_JS = FRONT / "js" / "supabase.min.js"
+SUPA_URLS = ["https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js",
+             "https://unpkg.com/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"]
+
+
+@app.on_event("startup")
+async def fetch_login_library():
+    """Serve the sign-in library from our own domain, so a blocked CDN in someone's browser cannot break login."""
+    if SUPA_JS.exists() and SUPA_JS.stat().st_size > 10000:
+        return
+    for url in SUPA_URLS:
+        try:
+            r = await http.get(url, timeout=30, follow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 10000:
+                SUPA_JS.write_bytes(r.content)
+                return
+        except Exception:
+            continue
+
+
 if FRONT.exists():
     app.mount("/", StaticFiles(directory=FRONT, html=True), name="frontend")
