@@ -25,5 +25,9 @@ Cell 3:
 Look for "WORKER VERSION 21", "Voice cleanup ready", "Worker started". First start installs the tools (about 10 to 15 minutes).
 A GPU worker can also do cleanup: set MELODY_CLEANUP=1 there.
 
+## Controls
+Warmth, Clarity and Brightness (EQ, plus or minus 4 dB), De-esser, Compression and Reverb (room, studio, hall, with an amount of 0 to 30 percent).
+Tick "Preview only" to process just the first 30 seconds and tune the settings quickly. Reverb is applied in numpy, so it works on any worker.
+
 ## Limits
 Cannot rescue very poor recordings. Filler-word cutting works best in English. 30 minutes of audio can take 15 to 30 minutes on a CPU.

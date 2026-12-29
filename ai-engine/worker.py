@@ -413,7 +413,8 @@ class AceStepEngine:
         if probe_duration(src) > 31 * 60:
             raise RuntimeError("Recordings must be 30 minutes or shorter.")
         wav = os.path.join(work, "mono48.wav")
-        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", wav])
+        sh(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le",
+            *(["-t", "30"] if params.get("preview") else []), wav])  # preview: only the first 30 seconds
         prog(10)
         flags = {"gentle": ["-a", "12"], "balanced": ["-a", "25"], "strong": ["--pf"]}.get(params.get("noise"), ["-a", "25"])
         den = os.path.join(work, "den")
@@ -437,7 +438,7 @@ class AceStepEngine:
         edited = os.path.join(work, "edited.wav")
         write_wav(edited, apply_cuts(x, rate, merge_cuts(cuts, len(x) / rate)), rate)
         prog(85)
-        out = master(edited, os.path.join(work, "clean.mp3"), float(params.get("loudness", -16)))
+        out = master(edited, os.path.join(work, "clean.mp3"), float(params.get("loudness", -16)), fx=params.get("fx"), work_dir=work)
         with open(out, "rb") as f:
             return f.read(), ".mp3"
 
@@ -563,7 +564,7 @@ class MusicGenEngine:
 
 
 def main():
-    print("WORKER VERSION 21 (voice cleanup)")
+    print("WORKER VERSION 22 (voice effects)")
     print("Loading engine:", ENGINE, "(first run downloads models and can take a while)")
     if CPU_MODE:
         engine = CpuEngine()

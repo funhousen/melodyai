@@ -90,6 +90,16 @@
     <label class="check full"><input type="checkbox" id="cleanPauses" checked> Shorten long pauses (over 0.8 seconds)</label>
     <label class="check full"><input type="checkbox" id="cleanFillers"> Cut filler words such as “um” and “uh” (English works best, adds several minutes)</label>
     <label>Language of the recording<select id="cleanLang"><option value="auto">Detect automatically</option><option value="en">English</option><option value="sw">Swahili</option></select></label>
+    <fieldset class="full fx"><legend>Voice tone and polish</legend>
+      <label>Warmth <output id="fxWarmthV"></output><input type="range" id="fxWarmth" min="-4" max="4" step="0.5" value="0"></label>
+      <label>Clarity <output id="fxClarityV"></output><input type="range" id="fxClarity" min="0" max="4" step="0.5" value="1.5"></label>
+      <label>Brightness <output id="fxBrightV"></output><input type="range" id="fxBright" min="-4" max="4" step="0.5" value="0"></label>
+      <label>De-esser (softens harsh “s” sounds)<select id="fxDeess"><option value="off">Off</option><option value="light">Light</option><option value="medium" selected>Medium</option><option value="strong">Strong</option></select></label>
+      <label>Compression (evens out the volume)<select id="fxCompress"><option value="off">Off</option><option value="light">Light</option><option value="medium" selected>Medium</option><option value="strong">Strong</option></select></label>
+      <label>Reverb<select id="fxReverb"><option value="none" selected>None</option><option value="room">Small room</option><option value="studio">Studio</option><option value="hall">Hall</option></select></label>
+      <label>Reverb amount <output id="fxRevV"></output><input type="range" id="fxRev" min="0" max="30" step="1" value="12"></label>
+    </fieldset>
+    <label class="check full"><input type="checkbox" id="cleanPreview"> Preview only: process just the first 30 seconds, so you can try settings quickly</label>
     <label class="check full"><input type="checkbox" id="cleanRights"> This is my own recording, or I have permission to use it.</label>
     <div class="full row"><button class="btn" type="submit">Clean up my recording</button><span class="note">Paid feature. A 30-minute recording can take 15 to 30 minutes. The result appears in My Music Library.</span></div>
   </form>

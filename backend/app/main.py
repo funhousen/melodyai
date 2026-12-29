@@ -377,7 +377,9 @@ async def create_talking(photo: UploadFile = File(...), selfie: UploadFile = Fil
 @app.post("/api/cleanups")
 async def create_cleanup(file: UploadFile = File(...), noise: str = Form("balanced"), trim_pauses: str = Form(""),
                          remove_fillers: str = Form(""), language: str = Form("auto"), loudness: float = Form(-16.0),
-                         rights: str = Form(""), uid: str = Depends(user)):
+                         rights: str = Form(""), warmth: float = Form(0.0), clarity: float = Form(1.5), bright: float = Form(0.0),
+                         deess: str = Form("medium"), compress: str = Form("medium"), reverb: str = Form("none"),
+                         reverb_amount: float = Form(12.0), preview: str = Form(""), uid: str = Depends(user)):
     """Clean a spoken recording (podcast, interview). Paid/admin feature; runs on any worker, GPU not needed."""
     if rights.lower() not in ("on", "true", "1"):
         raise HTTPException(422, "Confirm the recording is yours or you have permission to use it.")
@@ -386,6 +388,10 @@ async def create_cleanup(file: UploadFile = File(...), noise: str = Form("balanc
         raise HTTPException(403, "Voice cleanup is available on the paid plans.")
     if noise not in ("gentle", "balanced", "strong") or language not in ("auto", "en", "sw") or not -24 <= loudness <= -12:
         raise HTTPException(422, "A cleanup setting is out of range.")
+    if not (-4 <= warmth <= 4 and -4 <= bright <= 4 and 0 <= clarity <= 4 and 0 <= reverb_amount <= 30
+            and deess in ("off", "light", "medium", "strong") and compress in ("off", "light", "medium", "strong")
+            and reverb in ("none", "room", "studio", "hall")):
+        raise HTTPException(422, "A tone, de-esser, compression or reverb setting is out of range.")
     if uid not in ADMINS:
         day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
         if await count("songs", params={"user_id": f"eq.{uid}", "vocal_type": "eq.Cleanup", "created_at": f"gte.{day}"}) >= 10:
@@ -403,12 +409,15 @@ async def create_cleanup(file: UploadFile = File(...), noise: str = Form("balanc
     if r.status_code >= 300:
         raise HTTPException(502, f"Storage error: {r.text[:200]}")
     song = await rest("POST", "songs", one=True, json={
-        "user_id": uid, "title": ("Cleaned: " + (Path(file.filename or "recording").stem or "recording"))[:80],
+        "user_id": uid, "title": (("Preview: " if preview.lower() in ("on", "true", "1") else "Cleaned: ") + (Path(file.filename or "recording").stem or "recording"))[:80],
         "prompt": "Voice cleanup", "lyrics": "", "genre": "Voice", "language": language, "mood": "",
         "vocal_type": "Cleanup", "status": "queued", "owner": "user"})
     job = await rest("POST", "generation_jobs", one=True, json={
         "user_id": uid, "song_id": song["id"], "job_type": "cleanup", "status": "queued", "progress": 0,
         "params": {"task": "cleanup", "src_path": path, "noise": noise, "language": language, "loudness": loudness,
+                   "fx": {"warmth": warmth, "clarity": clarity, "bright": bright, "deess": deess, "compress": compress,
+                          "reverb": reverb, "reverb_amount": reverb_amount},
+                   "preview": preview.lower() in ("on", "true", "1"),
                    "trim_pauses": trim_pauses.lower() in ("on", "true", "1"),
                    "remove_fillers": remove_fillers.lower() in ("on", "true", "1"), "rights_confirmed": True}})
     return {"job_id": job["id"], "song_id": song["id"]}

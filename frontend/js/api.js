@@ -113,7 +113,13 @@ async function init() {
     const c = await api("/api/config");
     if (!c.supabase_url || !c.anon_key) throw new Error("x");
     sb = supabase.createClient(c.supabase_url, c.anon_key);
-  } catch { $("#authForm").hidden = true; $("#who").hidden = false; $("#who").textContent = "Accounts are not configured on this server yet. Add the Supabase variables in Render."; return; }
+  } catch (e) {
+    $("#authForm").hidden = true; $("#who").hidden = false;
+    $("#who").textContent = typeof supabase === "undefined"
+      ? "Login could not start: the sign-in library did not load. Check your internet connection or ad blocker, then reload the page."
+      : "Accounts are not configured on this server yet, or could not start (" + (e && e.message ? e.message : e) + "). Check the Supabase variables in Render.";
+    return;
+  }
   setSession((await sb.auth.getSession()).data.session);
   handlePaymentReturn();
   sb.auth.onAuthStateChange((ev, s) => {
@@ -207,6 +213,10 @@ async function handlePaymentReturn() {
 detectRegion();
 
 // ---- Voice Cleanup ----
+[["fxWarmth", "fxWarmthV", " dB"], ["fxClarity", "fxClarityV", " dB"], ["fxBright", "fxBrightV", " dB"], ["fxRev", "fxRevV", "%"]].forEach(([i, o, unit]) => {
+  const a = $("#" + i), b = $("#" + o), show = () => { b.textContent = (+a.value > 0 && unit === " dB" ? "+" : "") + a.value + unit; };
+  a.oninput = show; show();
+});
 $("#cleanForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!session) { say("Sign in first."); location.hash = "#account"; return; }
@@ -216,6 +226,10 @@ $("#cleanForm").addEventListener("submit", async (e) => {
   const fd = new FormData();
   fd.append("file", file, file.name); fd.append("noise", $("#cleanNoise").value); fd.append("loudness", $("#cleanLufs").value);
   fd.append("language", $("#cleanLang").value); fd.append("rights", "on");
+  fd.append("warmth", $("#fxWarmth").value); fd.append("clarity", $("#fxClarity").value); fd.append("bright", $("#fxBright").value);
+  fd.append("deess", $("#fxDeess").value); fd.append("compress", $("#fxCompress").value);
+  fd.append("reverb", $("#fxReverb").value); fd.append("reverb_amount", $("#fxRev").value);
+  if ($("#cleanPreview").checked) fd.append("preview", "on");
   if ($("#cleanPauses").checked) fd.append("trim_pauses", "on");
   if ($("#cleanFillers").checked) fd.append("remove_fillers", "on");
   try {
